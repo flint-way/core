@@ -88,8 +88,32 @@ func isMutatingTool(t tool.Tool, name string) bool {
 	return false
 }
 
-// executeOne 处理单个 tool_call：查表 → 风险判定 → 人工确认 → 带 ctx 执行 → 指标与事件回调。
-func (a *Agent) executeOne(runCtx, ctx context.Context, _ int, c ToolCall) Message {
+// executeOne 处理单个 tool_call：经由 ToolMiddleware 链进入核心查表/风控/执行。
+func (a *Agent) executeOne(runCtx, ctx context.Context, idx int, c ToolCall) Message {
+	mws := a.getToolMiddlewares()
+	if len(mws) == 0 {
+		return a.executeOneCore(runCtx, ctx, idx, c)
+	}
+	endpoint := func(tCtx context.Context, req *ToolRequest) (*ToolResponse, error) {
+		msg := a.executeOneCore(runCtx, tCtx, idx, req.Call)
+		return &ToolResponse{Message: msg}, nil
+	}
+	resp, err := chainToolMiddleware(mws, endpoint)(ctx, &ToolRequest{Call: c})
+	if err != nil {
+		return Message{
+			Role:       "tool",
+			ToolCallID: c.ID,
+			Message:    fmt.Sprintf("工具中间件拦截失败: %v", err),
+		}
+	}
+	if resp == nil {
+		return Message{Role: "tool", ToolCallID: c.ID}
+	}
+	return resp.Message
+}
+
+// executeOneCore 处理单个 tool_call：查表 → 风险判定 → 人工确认 → 带 ctx 执行 → 指标与事件回调。
+func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) Message {
 	name := c.Function.Name
 	args := c.Function.Arguments
 

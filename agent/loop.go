@@ -56,10 +56,7 @@ func (a *Agent) Run(ctx context.Context, input string) (string, error) {
 
 // RunWithAttachments 带附件的非流式运行入口。
 func (a *Agent) RunWithAttachments(ctx context.Context, input string, attachments []Attachment) (string, error) {
-	a.runMu.Lock()
-	defer a.runMu.Unlock()
-	a.prepareRunContext(ctx, input)
-	return a.runLoopCore(ctx, input, attachments, nil)
+	return a.executeRunWithMiddleware(ctx, input, attachments, nil)
 }
 
 // RunStream 同 Run，但会把模型增量文本回调给 onChunk，供前端打字机显示。
@@ -69,10 +66,31 @@ func (a *Agent) RunStream(ctx context.Context, input string, onChunk func(string
 
 // RunStreamWithAttachments 带附件的流式运行入口（线程安全）。
 func (a *Agent) RunStreamWithAttachments(ctx context.Context, input string, attachments []Attachment, onChunk func(string)) (string, error) {
-	a.runMu.Lock()
-	defer a.runMu.Unlock()
-	a.prepareRunContext(ctx, input)
-	return a.runLoopCore(ctx, input, attachments, onChunk)
+	return a.executeRunWithMiddleware(ctx, input, attachments, onChunk)
+}
+
+func (a *Agent) executeRunWithMiddleware(ctx context.Context, input string, attachments []Attachment, onChunk func(string)) (string, error) {
+	endpoint := func(runCtx context.Context, req *RunRequest) (*RunResult, error) {
+		a.runMu.Lock()
+		defer a.runMu.Unlock()
+		a.prepareRunContext(runCtx, req.Input)
+		out, err := a.runLoopCore(runCtx, req.Input, req.Attachments, req.OnChunk)
+		return &RunResult{Output: out}, err
+	}
+	mws := a.getRunMiddlewares()
+	if len(mws) == 0 {
+		res, err := endpoint(ctx, &RunRequest{Input: input, Attachments: attachments, OnChunk: onChunk})
+		return res.Output, err
+	}
+	res, err := chainRunMiddleware(mws, endpoint)(ctx, &RunRequest{
+		Input:       input,
+		Attachments: attachments,
+		OnChunk:     onChunk,
+	})
+	if res == nil {
+		return "", err
+	}
+	return res.Output, err
 }
 
 // RunWithMemory 带记忆的运行（Run 的别名，保持兼容）

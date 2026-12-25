@@ -353,11 +353,6 @@ func (a *Agent) EnableMultiAgent() error {
 			return fmt.Errorf("注册专家 %s 失败: %w", role.Name, err)
 		}
 	}
-	if _, err := a.registry.GetTool("run_pipeline"); err != nil {
-		if err := a.Register(&RunPipelineTool{parent: a}); err != nil {
-			return fmt.Errorf("注册流水线工具失败: %w", err)
-		}
-	}
-	log.Info("多智能体模式已启用", "agents", "researcher/coder/reviewer/auditor+run_pipeline")
+	log.Info("多智能体模式已启用", "agents", "researcher/coder/reviewer/auditor")
 	return nil
 }

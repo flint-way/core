@@ -4,7 +4,7 @@
   </a>
 
   <p align="center">
-    <strong>A zero-coupling, production-grade Go multi-agent kernel — ReAct loop, 4-tier policy firewall, transactional dry-run rollback, time-travel checkpoints, counterfactual trace replay, and DAG multi-agent orchestration.</strong>
+    <strong>A zero-coupling, production-grade Go multi-agent kernel — native multi-provider streaming ReAct, pure Go SQLite+FTS5, 4-tier policy firewall, durable cross-process resume, dynamic Actor orchestration, and eval-driven self-evolution.</strong>
   </p>
 
   <p align="center">
@@ -49,14 +49,11 @@ Most "DIY Go agent frameworks" stop at a 100-line `for` loop. **`flint-way/core`
 
 | Capability | Flintway Core | Typical DIY Agent |
 | :--- | :--- | :--- |
-| **Reasoning Loop** | OpenAI-compatible streaming ReAct, unbounded steps by default (`MAX_STEP=0`), Doom Loop & `A-B-A-B` alternation circuit breakers, soft-landing summaries (`MaxRunDuration` / `TokenBudget`) | Hardcoded 10-step limit; silent truncation or infinite spin |
-| **Resilience** | Independent `recover()` in loop & every tool; L0 read-only backoff retries; multi-model cooldown failover (`429`/`5xx`/`402`/`404`); automatic text fallback when a model rejects images | Single panic crashes the entire session |
-| **Policy Firewall** | Four-tier risk control (`L0_SAFE` → `L3_FORBIDDEN`) + 4 permission modes (`readonly` / `ask` / `fast` / `auto`); `L2` still requires explicit human approval in `auto`; `***MASKED***` rotating `audit.jsonl` | `--dangerously-skip-permissions` |
-| **Transactional Writes** | Dry-Run staging → diff inspection → `CommitStagedVerified` running project `.flintway/verify.json` (e.g., `go test ./...`), **rolling back all files on failure** and feeding errors back to the model | Manual `git checkout .` after broken edits |
-| **Time-Travel** | Automatic per-turn checkpoints, manual snapshots (`auto:before-restore` safety backup), session branching, and checkpoint diffs (messages, turns, tools, tokens) | None |
-| **Counterfactual Replay** | Re-run real tasks from JSONL traces with swapped model, prompt, tools, or `git worktree` isolation; `DiffReplays` compares tool divergence, file sets, Δtokens, Δcost, and answer similarity | None |
-| **Multi-Agent** | Least-privilege `researcher` / `coder` / `reviewer` / `auditor` roles (no recursive dispatch), `git worktree` branch isolation, and Kahn-checked DAG `run_pipeline` with automatic `review_by` rework | Single prompt pretending to be "three experts" |
-| **Memory & Extensions** | Dual-scope JSONL experience store with pre-run recall, 3-level progressive `SKILL.md`, lazy RAG (Embedding ↔ TF-IDF fallback), stdio MCP, and 7-stage `hooks.json` | Dumping a raw `memory.txt` into the system prompt |
+| **Reasoning & Providers** | Native **OpenAI / Anthropic / Gemini** HTTP/SSE drivers (thinking signature passthrough & JSON Schema structured output), unbounded steps, Doom Loop / `A-B-A-B` breakers, `Run/Model/ToolMiddleware` | Hardcoded 10-step limit & single gateway |
+| **Durability & Persistence** | Pure Go **SQLite (`modernc.org/sqlite`, WAL+FTS5)** + in-memory test bundle; Durable `Run` state machine with cross-process `Pause/Resume`, `Milestone` handoffs, and `scheduler` wakeup | Scattered JSON files or ephemeral memory |
+| **Context Engineering** | `core/context` layered compiler: byte-stable prefix for Prompt Cache + Tier 1 spill → Tier 2 fold → Tier 3 structured summary | Naive message truncation |
+| **Multi-Agent Actors** | Dynamic Actor orchestration (`Coordinator` + SQLite CAS `TaskBoard` + reactive non-polling `Mailbox`), extensible `RoleSpec`, `git worktree` isolation, approval & preempt passthrough | Static flows or single-prompt roleplay |
+| **Eval & Self-Evolution** | `core/eval` (Outcome + Trajectory + LLM Judge + CI Gate); `draft → verified → deprecated` experience lifecycle preventing prompt pollution | No regression gate or unverified auto-memory |
 
 ---
 
@@ -119,7 +116,7 @@ flowchart LR
 go get github.com/flint-way/core
 ```
 
-### Example 1: Minimal Streaming ReAct Agent
+### Example 1: v2 Option Builder + Native Provider + SQLite Store
 
 ```go
 package main
@@ -130,6 +127,8 @@ import (
 	"log"
 
 	"github.com/flint-way/core/agent"
+	"github.com/flint-way/core/provider"
+	"github.com/flint-way/core/store/sqlite"
 	"github.com/flint-way/core/tool"
 )
 
@@ -141,11 +140,22 @@ func (e *echoTool) Definition() tool.ToolDefinition {
 func (e *echoTool) Execute(_ context.Context, arg string) (string, error) { return arg, nil }
 
 func main() {
-	ag := agent.NewAgent()
-	defer ag.Close()
+	st, err := sqlite.Open("./flintway.db")
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	// Register any custom or client-provided tool implementing tool.Tool
-	_ = ag.Register(&echoTool{})
+	ag, err := agent.New(
+		agent.WithModel("claude-sonnet-4"),
+		agent.WithProviders(provider.NewAnthropic(provider.AnthropicConfig{APIKey: "YOUR_KEY"})),
+		agent.WithStores(st.Bundle()),
+		agent.WithTools(&echoTool{}),
+		agent.WithPromptCache(true),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer ag.Close()
 
 	// Subscribe to unified EventBus
 	ag.Subscribe(func(ev agent.Event) {
@@ -186,16 +196,21 @@ ag.SetInteractionHandler(agent.InteractionFuncs{
 | Package | Responsibility |
 | :--- | :--- |
 | `types` | Acyclic shared domain types (`Message`, `ToolCall`, `Attachment`, `TaskStep`, `TodoItem`, `RunStatus`, `QueuedInput`) |
-| `agent` | Thin `Agent` facade, ReAct `loop.go` / `lifecycle.go`, `exec.go`, `request.go`, `InteractionHandler`, MCP, Hooks, context pipeline |
+| `store` / `store/sqlite` / `store/mem` | 10 narrow domain store interfaces, pure Go SQLite (`modernc.org/sqlite` + WAL + FTS5) default, and in-memory test store |
+| `provider` | Zero-SDK native OpenAI / Anthropic / Gemini HTTP/SSE drivers (thinking signatures, Prompt Cache, JSON Schema output) |
+| `mcp` | Unified MCP client (`stdio` subprocess + `Streamable HTTP (SSE)` with Bearer auth, `404` auto-reconnect, tool refresh) |
+| `context` | Layered context compiler (byte-stable prefix caching + Tier 1–3 progressive compaction) |
+| `agent` | `agent.New(opts...)`, `Run/Model/ToolMiddleware` chains, `DurableRun` state machine & `Milestone` orchestration |
 | `agent/events` | Unified `EventBus` (17 typed events with panic isolation) |
-| `agent/observability` | Thread-safe `Metrics` snapshot (Prompt Cache hit rate, per-model USD accounting) & redacted JSONL trace recorder |
-| `agent/policy` | Four-tier risk control (`L0_SAFE` – `L3_FORBIDDEN`), single-source `IsFSWriteTool`, and `***MASKED***` rotating `audit.jsonl` |
-| `agent/model` | Multi-model router, circuit-breaker cooldown failover, `Pricer`, and 3-gate `CostTracker` (soft / hard / per-run) |
+| `agent/observability` | Thread-safe `Metrics` snapshot, redacted trace recorder, and zero-dep OTLP/HTTP exporter |
+| `agent/policy` | Four-tier risk control (`L0_SAFE` – `L3_FORBIDDEN`), single-source `IsFSWriteTool`, and rotating audit log |
+| `agent/model` | Cross-provider model router, circuit-breaker cooldown failover, `Pricer`, and 3-gate `CostTracker` |
 | `sandbox` | Dry-run staging, `.flintway/verify.json` transactional commit/rollback, time-travel checkpoints, and L0 read-only cache |
 | `memory` | Session persistence, lazy RAG (`VectorStore` + incremental indexing + TF-IDF), experience store, `SKILL.md`, `AGENT.md` |
-| `multiagent` | Role specs (`researcher`, `coder`, `reviewer`, `auditor`), Kahn-checked DAG `run_pipeline`, `git worktree` isolation |
+| `multiagent` | Dynamic Actor kernel (extensible `RoleSpec`, SQLite CAS `TaskBoard`, reactive `Mailbox`, `Coordinator`, `git worktree`) |
+| `eval` | Declarative evaluation harness (Outcome + Trajectory + LLM Judge + CI Gate) & `draft → verified → deprecated` evolution |
 | `replay` | Counterfactual trace replay (`DiffReplays`) and policy regression replay |
-| `scheduler` | Pure Go cron/interval scheduling primitive (`@every`, 5-field cron, JSON persistence, panic isolation) |
+| `scheduler` | Pure Go cron/interval scheduling primitive (`@every`, 5-field cron, JSON persistence, DurableRun wakeup) |
 | `tool` | Pure `Tool`, `MetadataProvider`, and `Registry` contracts (zero concrete business tools) |
 | `platform` | Cross-platform `~/.flintway` config dir (`ConfigDir`), path boundary guards, and OS command sandbox helpers |
 
@@ -218,7 +233,11 @@ go test ./... -count=1
 - [x] Time-Travel checkpoints, counterfactual `DiffReplays`, and DAG multi-agent pipelines
 - [x] Pure kernel purification (`core/tool/builtin` decoupled; unified multimodal `Attachment`, pluggable `VectorStore`, and `core/scheduler`)
 - [x] Master Mode immediate barge-in (`SetMasterMode`, `Preempt`, `SubmitInput`, `EventPreempt`, write-safe cancellation)
-- [x] OpenTelemetry OTLP/HTTP trace & reasoning exporter (`observability.OTLPExporter`, `Agent.EnableOTLP`, `gen_ai.reasoning` spans)
+- [x] **v2 Phase 1**: `agent.New(opts...)`, 3-layer `Middleware` chains, `core/store/sqlite` (WAL + FTS5) & `core/store/mem`
+- [x] **v2 Phase 2**: Native OpenAI / Anthropic / Gemini `core/provider` drivers, cross-provider failover & `core/mcp` Streamable HTTP (SSE)
+- [x] **v2 Phase 3**: `core/context` layered compiler (Tier 1–3 compaction), `DurableRun` cross-process resume, `Milestone` & `scheduler` wakeup
+- [x] **v2 Phase 4**: Dynamic Actor orchestration (`TaskBoard` CAS + reactive `Mailbox` + extensible `RoleSpec` + approval/preempt passthrough)
+- [x] **v2 Phase 5**: `core/eval` harness (Outcome + Trajectory + CI Gate) & `draft → verified → deprecated` controlled self-evolution
 
 ## Contributing
 

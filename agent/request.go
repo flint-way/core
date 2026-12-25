@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/log"
+	"github.com/flint-way/core/provider"
 )
 
 // StreamOptions 请求 SSE 流式返回时附加的选项（OpenAI 兼容）。
@@ -562,6 +563,27 @@ func (a *Agent) sendMessageStreamNoTools(ctx context.Context, onChunk func(strin
 }
 
 func (a *Agent) sendMessageStreamWithOptions(ctx context.Context, onChunk func(string), disableTools bool) (*Message, error) {
+	mws := a.getModelMiddlewares()
+	if len(mws) == 0 {
+		return a.sendMessageStreamCore(ctx, onChunk, disableTools)
+	}
+	endpoint := func(mCtx context.Context, req *ModelRequest) (*ModelResponse, error) {
+		msg, err := a.sendMessageStreamCore(mCtx, req.OnChunk, req.DisableTools)
+		return &ModelResponse{Message: msg}, err
+	}
+	resp, err := chainModelMiddleware(mws, endpoint)(ctx, &ModelRequest{
+		Model:        a.Model,
+		Messages:     a.Messages,
+		DisableTools: disableTools,
+		OnChunk:      onChunk,
+	})
+	if resp == nil {
+		return nil, err
+	}
+	return resp.Message, err
+}
+
+func (a *Agent) sendMessageStreamCore(ctx context.Context, onChunk func(string), disableTools bool) (*Message, error) {
 	// billedModel 记录本次请求最终使用的模型（含故障转移），供 defer 中的成本核算使用。
 	billedModel := a.Model
 	start := time.Now()
@@ -770,6 +792,11 @@ func (a *Agent) sendMessageOnce(ctx context.Context, onChunk func(string), strip
 }
 
 func (a *Agent) sendMessageOnceForTarget(ctx context.Context, model, baseURL, apiKey string, onChunk func(string), stripImages bool, disableTools bool) (*Message, Usage, bool, error) {
+	if a.providers != nil {
+		if prov, resolvedModel, err := a.providers.Resolve(model); err == nil {
+			return a.sendMessageViaProvider(ctx, prov, resolvedModel, onChunk, stripImages, disableTools)
+		}
+	}
 	var usage Usage
 	emitted := false
 
@@ -919,5 +946,151 @@ func (a *Agent) sendMessageOnceForTarget(ctx context.Context, model, baseURL, ap
 		Reasoning: reasoningSB.String(),
 		Role:      "assistant",
 		ToolCalls: finalTools,
+	}, usage, emitted, nil
+}
+
+func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provider, model string, onChunk func(string), stripImages bool, disableTools bool) (*Message, Usage, bool, error) {
+	var usage Usage
+	emitted := false
+
+	var sysBlocks []provider.SystemBlock
+	var msgs []Message
+	for i, m := range a.Messages {
+		if m.Role == "system" {
+			if m.Message != "" {
+				cc := ""
+				if a.EnablePromptCache && i == 0 {
+					cc = "ephemeral"
+				}
+				sysBlocks = append(sysBlocks, provider.SystemBlock{Text: m.Message, CacheControl: cc})
+			}
+			continue
+		}
+		if stripImages && len(m.Attachments) > 0 {
+			cp := m
+			var filtered []Attachment
+			for _, att := range m.Attachments {
+				if att.Kind == AttachmentKindImage || strings.HasPrefix(strings.ToLower(att.Mime), "image/") {
+					continue
+				}
+				filtered = append(filtered, att)
+			}
+			cp.Attachments = filtered
+			msgs = append(msgs, cp)
+			continue
+		}
+		msgs = append(msgs, m)
+	}
+
+	var toolDefs []tool.ToolDefinition
+	if !disableTools {
+		for _, mt := range a.GetToolDefinitions() {
+			toolDefs = append(toolDefs, mt.Function)
+		}
+	}
+
+	st, err := prov.Stream(ctx, &provider.Request{
+		Model:        model,
+		SystemBlocks: sysBlocks,
+		Messages:     msgs,
+		Tools:        toolDefs,
+	})
+	if err != nil {
+		var pe *provider.APIError
+		if errors.As(err, &pe) {
+			return nil, usage, false, &apiError{StatusCode: pe.StatusCode, Msg: pe.Message, RawMsg: pe.Message}
+		}
+		return nil, usage, false, &transportError{Msg: err.Error(), Raw: err}
+	}
+	defer st.Close()
+
+	var textBuf strings.Builder
+	var reasonBuf strings.Builder
+	var sigBuf strings.Builder
+	toolMap := make(map[int]*ToolCall)
+
+	for {
+		ev, err := st.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			var pe *provider.APIError
+			if errors.As(err, &pe) {
+				err = &apiError{StatusCode: pe.StatusCode, Msg: pe.Message, RawMsg: pe.Message}
+			}
+			return &Message{
+				Role:         "assistant",
+				Message:      textBuf.String(),
+				Reasoning:    reasonBuf.String(),
+				ReasoningSig: sigBuf.String(),
+			}, usage, emitted, err
+		}
+		if ev == nil {
+			continue
+		}
+		switch ev.Type {
+		case provider.EventTextDelta:
+			if ev.Text != "" {
+				emitted = true
+				textBuf.WriteString(ev.Text)
+				if onChunk != nil {
+					onChunk(ev.Text)
+				}
+			}
+		case provider.EventReasoningDelta:
+			if ev.Reasoning != "" {
+				reasonBuf.WriteString(ev.Reasoning)
+				a.emitEvent(EventReasoning, ev.Reasoning)
+			}
+		case provider.EventReasoningSig:
+			if ev.ReasoningSig != "" {
+				sigBuf.WriteString(ev.ReasoningSig)
+			}
+		case provider.EventToolCallDelta:
+			if ev.ToolCall != nil {
+				tc, ok := toolMap[ev.ToolCall.Index]
+				if !ok {
+					tc = &ToolCall{Type: "function"}
+					toolMap[ev.ToolCall.Index] = tc
+				}
+				if ev.ToolCall.ID != "" {
+					tc.ID = ev.ToolCall.ID
+				}
+				if ev.ToolCall.Name != "" {
+					tc.Function.Name = ev.ToolCall.Name
+				}
+				if ev.ToolCall.Arguments != "" {
+					tc.Function.Arguments += ev.ToolCall.Arguments
+				}
+			}
+		case provider.EventUsage:
+			if ev.Usage != nil {
+				usage.PromptTokens = ev.Usage.PromptTokens
+				usage.CompletionTokens = ev.Usage.CompletionTokens
+				usage.TotalTokens = ev.Usage.TotalTokens
+				usage.CacheReadInputTokens = ev.Usage.CachedTokens
+				usage.CacheCreationInputTokens = ev.Usage.CacheCreationTokens
+			}
+		}
+	}
+
+	var toolCalls []ToolCall
+	if len(toolMap) > 0 {
+		indices := make([]int, 0, len(toolMap))
+		for idx := range toolMap {
+			indices = append(indices, idx)
+		}
+		sort.Ints(indices)
+		for _, idx := range indices {
+			toolCalls = append(toolCalls, *toolMap[idx])
+		}
+	}
+	return &Message{
+		Role:         "assistant",
+		Message:      textBuf.String(),
+		Reasoning:    reasonBuf.String(),
+		ReasoningSig: sigBuf.String(),
+		ToolCalls:    toolCalls,
 	}, usage, emitted, nil
 }

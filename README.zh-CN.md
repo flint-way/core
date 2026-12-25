@@ -4,7 +4,7 @@
   </a>
 
   <p align="center">
-    <strong>零端侧耦合的生产级 Go 多智能体内核 —— 流式 ReAct 循环、四级风控防火墙、事务性预演回滚、时间旅行检查点、反事实轨迹回放与 DAG 多智能体编排。</strong>
+    <strong>零端侧耦合的生产级 Go 多智能体内核 —— 原生多厂商流式 ReAct、纯 Go SQLite+FTS5、四级风控防火墙、事务性预演回滚、持久化长程自治、纯动态 Actor 协同与受控自进化评测。</strong>
   </p>
 
   <p align="center">
@@ -49,14 +49,11 @@ Flintway 采用彻底物理隔离的四仓架构，依赖严格单向——**`co
 
 | 维度 | Flintway Core | 常见自研 Agent |
 | :--- | :--- | :--- |
-| **推理内核** | OpenAI 兼容流式 ReAct，默认**不限步数**（`MAX_STEP=0`）、Doom Loop 三振熔断、`A-B-A-B` 交替死循环检测、`MaxRunDuration` / `TokenBudget` 软着陆 | 写死 10 步上限，长任务直接截断 |
-| **韧性容灾** | 主循环与每个工具独立 `recover()`；L0 只读工具退避重试；多模型 `429`/`5xx`/`402`/`404` 自动冷却熔断与故障转移；模型不支持图片时自动降级纯文本重试 | 一处 panic 整个会话崩 |
-| **风控防火墙** | 四级风险 `L0_SAFE` → `L3_FORBIDDEN` + 四种权限模式（`readonly` / `ask` / `fast` / `auto`）；**`L2` 在 `auto` 模式下仍强制人工审批且禁止记住**；`audit.jsonl` 自动 `***MASKED***` 脱敏轮转 | 一个 `--dangerously-skip-permissions` 了事 |
-| **事务性写入** | Dry-Run 预演暂存 → Diff 审阅 → `CommitStagedVerified` 执行 `.flintway/verify.json`（如 `go test ./...`），**失败自动原子回滚全部文件**并把报错回灌模型自修 | 改坏了让用户自己 `git checkout .` |
-| **时间旅行** | 每轮自动检查点、手动快照（回退前自动建 `auto:before-restore`）、任意检查点分叉独立会话、检查点 Diff（消息/轮次/工具/Token） | 无 |
-| **反事实回放** | 从 JSONL 轨迹提取原任务重新真跑，支持替换模型/提示词/工具集与 `git worktree` 隔离；`DiffReplays` 自动对比分叉点、文件集合、Δsteps / Δtokens / Δcost 与答案相似度 | 无 |
-| **多智能体** | `researcher` / `coder` / `reviewer` / `auditor` 最小权限角色团（禁递归派发），`git worktree` 隔离分支；Kahn 环检测 DAG `run_pipeline` + `review_by` 打回自动返工 | 一个 prompt 里写“你现在是三个专家” |
-| **记忆与扩展** | 双作用域 JSONL 经验库 + 运行前自动召回、三级渐进 `SKILL.md`、懒加载本地 RAG（Embedding ↔ TF-IDF 自动降级）、stdio MCP 与 7 阶段 `hooks.json` | 往系统提示词里硬塞 `memory.txt` |
+| **推理内核** | 原生 **OpenAI / Anthropic / Gemini** HTTP/SSE 驱动（含思考签名透传与 JSON Schema 结构化输出）、默认不限步数、Doom Loop / `A-B-A-B` 熔断、`Run/Model/ToolMiddleware` 三层拦截链 | 写死 10 步上限，仅适配单一网关 |
+| **持久化与自治** | 纯 Go **SQLite (`modernc.org/sqlite`, WAL+FTS5)** 统一存储 + 内存单测实现；持久化 `Run` 状态机支持跨进程 `Pause/Resume` 精确续跑、`Milestone` 阶段图与 `scheduler` 定时唤醒 | 散落 JSON 文件或仅内存态 |
+| **上下文工程** | `core/context` 分层编译器：严格分离稳定前缀（保障 Prompt Cache 命中）与动态尾注，支持 Tier 1 落盘 → Tier 2 折叠 → Tier 3 结构化摘要 | 暴力截断历史消息 |
+| **多智能体协同** | 纯动态 Actor 协同（`Coordinator` + SQLite 共享 `TaskBoard` CAS 抢占 + 响应式 `Mailbox` 无轮询唤醒）、可扩展 `RoleSpec`、`git worktree` 隔离、审批与抢占级联透传 | 静态写死流程或单一 prompt 扮演 |
+| **评测与自进化** | `core/eval`（Outcome + Trajectory + LLM Judge + CI 门禁）；失败轨迹蒸馏 `draft` → 回放验证晋升 `verified` → 负反馈自动 `deprecated` | 无评测门禁或直接污染 Prompt |
 
 ---
 
@@ -119,7 +116,7 @@ flowchart LR
 go get github.com/flint-way/core
 ```
 
-### 示例 1：最小流式 ReAct Agent
+### 示例 1：v2 显式 Option 构建 + 原生 Provider + SQLite 持久化
 
 ```go
 package main
@@ -130,6 +127,8 @@ import (
 	"log"
 
 	"github.com/flint-way/core/agent"
+	"github.com/flint-way/core/provider"
+	"github.com/flint-way/core/store/sqlite"
 	"github.com/flint-way/core/tool"
 )
 
@@ -141,11 +140,22 @@ func (e *echoTool) Definition() tool.ToolDefinition {
 func (e *echoTool) Execute(_ context.Context, arg string) (string, error) { return arg, nil }
 
 func main() {
-	ag := agent.NewAgent()
-	defer ag.Close()
+	st, err := sqlite.Open("./flintway.db")
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	// 按需注册任意实现 tool.Tool 接口的端侧或自定义工具
-	_ = ag.Register(&echoTool{})
+	ag, err := agent.New(
+		agent.WithModel("claude-sonnet-4"),
+		agent.WithProviders(provider.NewAnthropic(provider.AnthropicConfig{APIKey: "YOUR_KEY"})),
+		agent.WithStores(st.Bundle()),
+		agent.WithTools(&echoTool{}),
+		agent.WithPromptCache(true),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer ag.Close()
 
 	// 订阅统一 EventBus
 	ag.Subscribe(func(ev agent.Event) {
@@ -186,14 +196,19 @@ ag.SetInteractionHandler(agent.InteractionFuncs{
 | 子包 | 核心职责 |
 | :--- | :--- |
 | `types` | 无环共享领域类型（`Message`、`ToolCall`、`Attachment`、`TaskStep`、`TodoItem`、`RunStatus`、`QueuedInput`） |
-| `agent` | `Agent` 薄门面、ReAct `loop.go` / `lifecycle.go`、`exec.go`、`request.go`、`InteractionHandler`、MCP、Hooks、上下文管线 |
+| `store` / `store/sqlite` / `store/mem` | 10 个领域窄接口抽象、纯 Go SQLite（`modernc.org/sqlite` + WAL + FTS5）默认实现与内存单测实现 |
+| `provider` | 零重型 SDK 的原生 OpenAI / Anthropic / Gemini HTTP/SSE 驱动（含思考签名透传、Prompt Cache、JSON Schema 结构化输出） |
+| `mcp` | 统一 MCP 客户端（`stdio` 子进程 + 最新规范 `Streamable HTTP (SSE)`、Bearer 鉴权、`404` 自动重连与工具热刷新） |
+| `context` | 分层上下文编译器（稳定前缀缓存保护 + Tier 1–3 三级渐进压缩） |
+| `agent` | `agent.New(opts...)`、`Run/Model/ToolMiddleware` 三层拦截链、`DurableRun` 状态机与 `Milestone` 阶段图 |
 | `agent/events` | 统一事件总线 `EventBus`（17 种事件类型，支持 panic 隔离） |
 | `agent/observability` | 线程安全 `Metrics` 快照（Prompt Cache 命中率、按模型美元分账）与脱敏 JSONL 轨迹记录 |
 | `agent/policy` | 四级风控（`L0_SAFE` – `L3_FORBIDDEN`）、写工具真源 `IsFSWriteTool`、脱敏轮转 `audit.jsonl` |
 | `agent/model` | 多模型路由、熔断冷却故障转移、`Pricer` 价目与三闸门 `CostTracker`（soft / hard / per-run） |
 | `sandbox` | 预演暂存、`.flintway/verify.json` 事务性提交回滚、时间旅行检查点与分叉、L0 只读缓存 |
 | `memory` | 会话持久化、懒加载 RAG（`VectorStore` 适配器 + 增量索引 + TF-IDF）、双作用域经验库、三级渐进 `SKILL.md`、分层 `AGENT.md` |
-| `multiagent` | 角色规范（`researcher` / `coder` / `reviewer` / `auditor`）、Kahn 环检测 DAG `run_pipeline`、`git worktree` 隔离 |
+| `multiagent` | 纯动态 Actor 协同内核（可扩展 `RoleSpec`、SQLite CAS `TaskBoard`、响应式 `Mailbox`、`Coordinator` 与 `git worktree` 隔离） |
+| `eval` | 声明式评测引擎（Outcome + Trajectory + LLM Judge + CI 门禁）与 `draft → verified → deprecated` 受控自进化 |
 | `replay` | 反事实轨迹回放（`DiffReplays`）与策略回归回放 |
 | `scheduler` | 纯 Go 轻量 Cron/间隔调度原语（支持 `@every` 与 5 段 Cron、JSON 持久化、panic 隔离） |
 | `tool` | `Tool`、`MetadataProvider` 与 `Registry` 纯契约（零具体业务工具绑定） |
@@ -218,7 +233,11 @@ go test ./... -count=1
 - [x] 时间旅行检查点、反事实 `DiffReplays` 与 DAG 多智能体流水线
 - [x] 基座纯化完成（移除 `core/tool/builtin`；新增统一多模态 `Attachment`、可插拔 `VectorStore` 与 `core/scheduler`）
 - [x] 主人模式立即抢占原语（`SetMasterMode`、`Preempt`、`SubmitInput`、`EventPreempt` 与写安全隔离）
-- [x] OpenTelemetry OTLP/HTTP 轨迹与推理过程导出桥（`observability.OTLPExporter`、`Agent.EnableOTLP`、`gen_ai.reasoning` Span）
+- [x] **v2 Phase 1**：`agent.New(opts...)`、`Run/Model/ToolMiddleware` 三层拦截链、`core/store/sqlite`（WAL + FTS5）与 `core/store/mem`
+- [x] **v2 Phase 2**：`core/provider` 原生 OpenAI / Anthropic / Gemini 驱动、跨厂商故障转移与 `core/mcp` Streamable HTTP (SSE)
+- [x] **v2 Phase 3**：`core/context` 分层编译器（Tier 1–3 压缩）、`DurableRun` 跨进程断点续跑、`Milestone` 与 `scheduler` 定时唤醒
+- [x] **v2 Phase 4**：纯动态 Actor 协同内核（`TaskBoard` CAS + 响应式 `Mailbox` + 可扩展 `RoleSpec` + 审批/抢占级联透传）
+- [x] **v2 Phase 5**：`core/eval` 评测引擎（Outcome + Trajectory + CI 门禁）与 `draft → verified → deprecated` 受控自进化闭环
 
 ## 参与贡献
 

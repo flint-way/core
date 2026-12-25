@@ -41,12 +41,13 @@ type ToolCall struct {
 
 // Message 表示会话中的单条对话消息。
 type Message struct {
-	Role        string       `json:"role"`
-	Message     string       `json:"content,omitempty"`
-	Reasoning   string       `json:"reasoning,omitempty"`
-	Attachments []Attachment `json:"attachments,omitempty"`
-	ToolCalls   []ToolCall   `json:"tool_calls,omitempty"`
-	ToolCallID  string       `json:"tool_call_id,omitempty"`
+	Role         string       `json:"role"`
+	Message      string       `json:"content,omitempty"`
+	Reasoning    string       `json:"reasoning,omitempty"`
+	ReasoningSig string       `json:"reasoning_signature,omitempty"`
+	Attachments  []Attachment `json:"attachments,omitempty"`
+	ToolCalls    []ToolCall   `json:"tool_calls,omitempty"`
+	ToolCallID   string       `json:"tool_call_id,omitempty"`
 }
 
 // TaskStep 表示任务执行清单中的单个步骤。

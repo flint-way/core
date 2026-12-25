@@ -23,6 +23,7 @@ import (
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 
+	mcpclient "github.com/flint-way/core/mcp"
 	"github.com/flint-way/core/tool"
 )
 
@@ -322,6 +323,8 @@ func (a *Agent) Close() error {
 	a.mcpMu.Lock()
 	clients := a.mcpClients
 	a.mcpClients = nil
+	remotes := a.remoteMCP
+	a.remoteMCP = nil
 	a.mcpMu.Unlock()
 
 	a.otlpMu.Lock()
@@ -342,5 +345,39 @@ func (a *Agent) Close() error {
 			}
 		}
 	}
+	for _, rc := range remotes {
+		if rc != nil {
+			if err := rc.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	if err := a.stores.Close(); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
+}
+
+// EnableRemoteMCP 连接远程 Streamable HTTP (SSE) MCP 服务并注册其全部工具。
+func (a *Agent) EnableRemoteMCP(ctx context.Context, cfg mcpclient.HTTPConfig) (int, error) {
+	if a.registry == nil {
+		return 0, fmt.Errorf("Agent 注册中心未初始化")
+	}
+	cli, err := mcpclient.NewHTTPClient(ctx, cfg)
+	if err != nil {
+		return 0, err
+	}
+	a.mcpMu.Lock()
+	a.remoteMCP = append(a.remoteMCP, cli)
+	a.mcpMu.Unlock()
+
+	registered := 0
+	for _, spec := range cli.Tools() {
+		if err := a.Register(mcpclient.NewToolWrapper(cli, spec)); err != nil {
+			log.Warn("远程 MCP 工具注册跳过", "tool", spec.Name, "err", err)
+			continue
+		}
+		registered++
+	}
+	return registered, nil
 }

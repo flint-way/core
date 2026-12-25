@@ -237,7 +237,7 @@ func EvaluateWithMeta(workDir, name, rawArgs string, meta *tool.ToolMetadata, cu
 	case "git_inspect", "sys_inspect", "http_get", "search", "Time",
 		"update_steps", "todo_write", "load_skill", "search_tools",
 		"search_knowledge", "remember_lesson", "recall_lessons",
-		"delegate_task", "spawn_subagent", "run_pipeline":
+		"delegate_task", "spawn_subagent":
 		return PolicyDecision{Tier: RiskL0Safe, Reason: "内置只读或受控编排工具"}
 
 	case "open_target":

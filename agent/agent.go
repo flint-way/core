@@ -2,6 +2,9 @@ package agent
 
 import (
 	"fmt"
+	mcpclient "github.com/flint-way/core/mcp"
+	"github.com/flint-way/core/provider"
+	"github.com/flint-way/core/store"
 	"github.com/flint-way/core/tool"
 	"net/http"
 	"os"
@@ -135,6 +138,7 @@ type Agent struct {
 	// mcpMu / mcpClients 记录已启动的 MCP 客户端，供 Agent.Close() 优雅回收子进程。
 	mcpMu      sync.Mutex
 	mcpClients []*MCPClient
+	remoteMCP  []mcpclient.Client
 
 	// TraceDir 运行态 JSONL 轨迹目录（默认 ~/.flintway/traces）。
 	TraceDir string `json:"-"`
@@ -177,6 +181,18 @@ type Agent struct {
 
 	otlpMu       sync.RWMutex
 	otlpExporter *OTLPExporter
+
+	// v2 存储束、原生多厂商 Provider 注册表与 Go 原生三层 Middleware 拦截链
+	providers        *provider.Registry
+	stores           store.Bundle
+	mwMu             sync.RWMutex
+	runMiddlewares   []RunMiddleware
+	modelMiddlewares []ModelMiddleware
+	toolMiddlewares  []ToolMiddleware
+
+	// v2 持久化 Run 协作暂停信号表
+	durablePauseMu sync.Mutex
+	pausedRuns     map[string]bool
 
 	// 可选模型与自定义端点列表
 	AvailableModels     []string
@@ -243,87 +259,68 @@ func (a *Agent) GetToolDefinitions() []ModelTool {
 	return all
 }
 
-// NewAgent 构造 Agent，配置从环境变量读取：MODEL/MODELS/API_KEY/BASE_URL/MAX_STEP/MAX_RUN_DURATION/SYSTEM_PROMPT
+// NewAgent 构造 Agent（已废弃，推荐使用 agent.New(opts...)）。
 func NewAgent() *Agent {
-	maxStep, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("MAX_STEP")), 10, 64)
-	if err != nil || maxStep <= 0 {
-		maxStep = 0 // 默认不限步数，由 Doom Loop 熔断、MaxRunDuration 与 TokenBudget 兜底
-	}
-	maxRunDuration := 10 * time.Minute
-	if rawDur := strings.TrimSpace(os.Getenv("MAX_RUN_DURATION")); rawDur != "" {
-		if rawDur == "0" {
-			maxRunDuration = 0
-		} else if d, dErr := time.ParseDuration(rawDur); dErr == nil && d >= 0 {
-			maxRunDuration = d
-		}
-	}
-	cwd, _ := os.Getwd()
-	systemPrompt := os.Getenv("SYSTEM_PROMPT")
-	if systemPrompt == "" {
-		systemPrompt = ComposeSystemPrompt(cwd)
-	}
-	model, models := parseAvailableModels(os.Getenv("MODEL"), os.Getenv("MODELS"))
-	baseURL := strings.TrimRight(os.Getenv("BASE_URL"), "/")
-	apiKey := os.Getenv("API_KEY")
-	tokenBudget, _ := strconv.ParseInt(os.Getenv("TOKEN_BUDGET"), 10, 64)
-	if tokenBudget < 0 {
-		tokenBudget = 0
-	}
-	ag := &Agent{
-		SystemPrompt:       systemPrompt,
-		Model:              model,
-		AvailableModels:    models,
-		ApiKey:             apiKey,
-		BaseUrl:            baseURL,
-		defaultBaseURL:     baseURL,
-		defaultAPIKey:      apiKey,
-		modelEndpoints:     make(map[string]ModelEndpoint),
-		MaxStep:            maxStep,
-		StepExtendSize:     20,
-		MaxHistory:         20,
-		MaxContextTokens:   24000,
-		WorkDir:            cwd,
-		EnableFileMentions: true,
-		EnablePromptCache:  os.Getenv("ENABLE_PROMPT_CACHE") == "1",
-		TokenBudget:        tokenBudget,
-		ToolTimeout:        60 * time.Second,
-		MaxRunDuration:     maxRunDuration,
-		ToolMaxRetries:     1,
-		PermissionMode:     PermissionAsk,
-		runMode:            ModeExecute,
-		sessionAllowed:     make(map[string]bool),
-		Messages: []Message{
-			{
-				Role:    "system",
-				Message: systemPrompt,
-			},
-		},
-		Client: &http.Client{
-			Timeout: 120 * time.Second,
-		},
-		registry:     tool.NewToolRegistry(),
-		EnableMemory: false,
-		Metrics:      NewMetrics(),
-		Checkpoints:  NewCheckpointManager(defaultMaxCheckpoints),
-		ToolCache:    NewToolCache(defaultToolCacheTTL, defaultToolCacheMaxEntries),
-		DryRun:       NewDryRunManager(),
-		Events:       NewEventBus(),
-	}
-	ag.Tasks = ag.initTaskManager()
-	// 美元成本核算：COST_TRACKING=1 或设置了任一 COST_*_USD 时启用；价目表从 ~/.flintway/pricing.json 覆盖
-	costLimits := CostLimits{
-		SoftLimitUSD: parseEnvFloat("COST_SOFT_LIMIT_USD"),
-		HardLimitUSD: parseEnvFloat("COST_HARD_LIMIT_USD"),
-		PerRunUSD:    parseEnvFloat("COST_PER_RUN_USD"),
-	}
-	if os.Getenv("COST_TRACKING") == "1" || costLimits.SoftLimitUSD > 0 || costLimits.HardLimitUSD > 0 || costLimits.PerRunUSD > 0 {
-		tracker := NewCostTracker(costLimits)
-		if p, err := LoadPricing(os.Getenv("PRICING_FILE")); err == nil {
-			tracker.SetPricer(p)
-		}
-		ag.Cost = tracker
-	}
+	ag, _ := New(WithEnv())
 	return ag
+}
+
+// Stores 返回当前 Agent 注入的领域存储束。
+func (a *Agent) Stores() store.Bundle {
+	return a.stores
+}
+
+// Providers 返回当前 Agent 的原生多厂商 Provider 注册表。
+func (a *Agent) Providers() *provider.Registry {
+	return a.providers
+}
+
+// UseRunMiddleware 运行期追加 Run 层拦截器。
+func (a *Agent) UseRunMiddleware(mws ...RunMiddleware) {
+	a.mwMu.Lock()
+	a.runMiddlewares = append(a.runMiddlewares, mws...)
+	a.mwMu.Unlock()
+}
+
+// UseModelMiddleware 运行期追加 Model 层拦截器。
+func (a *Agent) UseModelMiddleware(mws ...ModelMiddleware) {
+	a.mwMu.Lock()
+	a.modelMiddlewares = append(a.modelMiddlewares, mws...)
+	a.mwMu.Unlock()
+}
+
+// UseToolMiddleware 运行期追加 Tool 层拦截器。
+func (a *Agent) UseToolMiddleware(mws ...ToolMiddleware) {
+	a.mwMu.Lock()
+	a.toolMiddlewares = append(a.toolMiddlewares, mws...)
+	a.mwMu.Unlock()
+}
+
+func (a *Agent) getRunMiddlewares() []RunMiddleware {
+	a.mwMu.RLock()
+	defer a.mwMu.RUnlock()
+	if len(a.runMiddlewares) == 0 {
+		return nil
+	}
+	return append([]RunMiddleware(nil), a.runMiddlewares...)
+}
+
+func (a *Agent) getModelMiddlewares() []ModelMiddleware {
+	a.mwMu.RLock()
+	defer a.mwMu.RUnlock()
+	if len(a.modelMiddlewares) == 0 {
+		return nil
+	}
+	return append([]ModelMiddleware(nil), a.modelMiddlewares...)
+}
+
+func (a *Agent) getToolMiddlewares() []ToolMiddleware {
+	a.mwMu.RLock()
+	defer a.mwMu.RUnlock()
+	if len(a.toolMiddlewares) == 0 {
+		return nil
+	}
+	return append([]ToolMiddleware(nil), a.toolMiddlewares...)
 }
 
 // parseEnvFloat 读取环境变量为非负 float64；缺失/非法返回 0。

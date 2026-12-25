@@ -1,0 +1,178 @@
+package sqlite
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/flint-way/core/store"
+	_ "modernc.org/sqlite"
+)
+
+// Option 配置 SQLite Store 的可选行为。
+type Option func(*options)
+
+type options struct {
+	auditJSONLPath string
+	traceJSONLDir  string
+}
+
+// WithAuditJSONL 在写入 SQLite audit_logs 的同时，追加写入 JSONL 文件。
+func WithAuditJSONL(path string) Option {
+	return func(o *options) {
+		o.auditJSONLPath = strings.TrimSpace(path)
+	}
+}
+
+// WithTraceJSONL 在写入 SQLite traces 的同时，按 run_id 追加写入 JSONL 文件到指定目录。
+func WithTraceJSONL(dir string) Option {
+	return func(o *options) {
+		o.traceJSONLDir = strings.TrimSpace(dir)
+	}
+}
+
+// Store 封装基于纯 Go modernc.org/sqlite 的持久化存储引擎。
+type Store struct {
+	db      *sql.DB
+	opts    options
+	jsonlMu sync.Mutex
+}
+
+// Open 打开或初始化 SQLite 数据库（支持文件路径与 ":memory:"）。
+func Open(dsn string, opts ...Option) (*Store, error) {
+	if strings.TrimSpace(dsn) == "" {
+		return nil, fmt.Errorf("sqlite: empty dsn")
+	}
+	var cfg options
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	isMemory := dsn == ":memory:" || strings.HasPrefix(dsn, "file::memory:")
+	if !isMemory {
+		dir := filepath.Dir(dsn)
+		if dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return nil, fmt.Errorf("sqlite: mkdir %s: %w", dir, err)
+			}
+		}
+	}
+
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: open %s: %w", dsn, err)
+	}
+	// 单连接池避免 SQLite 写锁 SQLITE_BUSY 竞争
+	db.SetMaxOpenConns(1)
+
+	pragmas := []string{
+		"PRAGMA foreign_keys = ON;",
+		"PRAGMA busy_timeout = 5000;",
+	}
+	if !isMemory {
+		pragmas = append(pragmas, "PRAGMA journal_mode = WAL;", "PRAGMA synchronous = NORMAL;")
+	}
+	for _, p := range pragmas {
+		if _, err := db.Exec(p); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("sqlite: %s: %w", p, err)
+		}
+	}
+
+	if _, err := db.Exec(schemaDDL); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("sqlite: init schema: %w", err)
+	}
+
+	return &Store{db: db, opts: cfg}, nil
+}
+
+// Close 关闭底层 SQLite 连接。
+func (s *Store) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+// Bundle 返回聚合全部领域接口的 store.Bundle。
+func (s *Store) Bundle() store.Bundle {
+	return store.Bundle{
+		Sessions:    &sessionStore{s: s},
+		Runs:        &runStore{s: s},
+		Milestones:  &milestoneStore{s: s},
+		Checkpoints: &checkpointStore{s: s},
+		Experiences: &experienceStore{s: s},
+		TaskBoard:   &taskBoardStore{s: s},
+		Mailbox:     &mailboxStore{s: s},
+		Evals:       &evalStore{s: s},
+		Audit:       &auditSink{s: s},
+		Traces:      &traceSink{s: s},
+		Closer:      s,
+	}
+}
+
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func parseTime(raw string) time.Time {
+	if raw == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+func (s *Store) appendJSONL(path string, v any) error {
+	if path == "" {
+		return nil
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	s.jsonlMu.Lock()
+	defer s.jsonlMu.Unlock()
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(append(data, '\n'))
+	return err
+}
+
+// buildFTSQuery 将任意用户输入转为安全的 FTS5 前缀/词项查询，避免特殊符号语法错误。
+func buildFTSQuery(raw string) string {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(fields))
+	for _, f := range fields {
+		clean := strings.ReplaceAll(f, `"`, `""`)
+		if clean != "" {
+			parts = append(parts, `"`+clean+`"*`)
+		}
+	}
+	return strings.Join(parts, " ")
+}
