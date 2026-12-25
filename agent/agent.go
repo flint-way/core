@@ -175,6 +175,9 @@ type Agent struct {
 	masterPolicySet bool
 	masterPolicy    MasterModePolicy
 
+	otlpMu       sync.RWMutex
+	otlpExporter *OTLPExporter
+
 	// 可选模型与自定义端点列表
 	AvailableModels     []string
 	defaultBaseURL      string

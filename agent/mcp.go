@@ -324,7 +324,17 @@ func (a *Agent) Close() error {
 	a.mcpClients = nil
 	a.mcpMu.Unlock()
 
+	a.otlpMu.Lock()
+	otlp := a.otlpExporter
+	a.otlpExporter = nil
+	a.otlpMu.Unlock()
+
 	var errs []error
+	if otlp != nil {
+		if err := otlp.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	for _, c := range clients {
 		if c != nil {
 			if err := c.Close(); err != nil {

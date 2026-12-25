@@ -342,6 +342,16 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 			Status:     llmStatus,
 			Detail:     llmDetail,
 		})
+		if err == nil && reply != nil && strings.TrimSpace(reply.Reasoning) != "" {
+			a.RecordTrace(TraceEvent{
+				Type:       "reasoning",
+				Step:       i + 1,
+				Model:      a.Model,
+				DurationMs: time.Since(llmStart).Milliseconds(),
+				Status:     "ok",
+				Detail:     reply.Reasoning,
+			})
+		}
 
 		if err != nil {
 			// 0. 主人模式/立即抢占（Preempt）：取消当前流、按策略丢弃半截回复并立即转向新指示重答

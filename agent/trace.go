@@ -55,11 +55,20 @@ func (a *Agent) RecordTrace(ev TraceEvent) {
 	}
 	if ev.Type == "user_prompt" {
 		ev.Detail = observability.SanitizeDetailLimit(ev.Detail, maxUserPromptTraceBytes)
+	} else if ev.Type == "reasoning" {
+		ev.Detail = observability.SanitizeDetailLimit(ev.Detail, observability.MaxReasoningTraceBytes)
 	} else {
 		ev.Detail = observability.SanitizeDetail(ev.Detail)
 	}
 
 	observability.WriteTraceEvent(a.traceDir(), ev)
+
+	a.otlpMu.RLock()
+	otlp := a.otlpExporter
+	a.otlpMu.RUnlock()
+	if otlp != nil {
+		otlp.Record(ev)
+	}
 
 	a.emitEvent(EventTrace, ev)
 }

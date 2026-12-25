@@ -218,7 +218,7 @@ go test ./... -count=1
 - [x] Time-Travel checkpoints, counterfactual `DiffReplays`, and DAG multi-agent pipelines
 - [x] Pure kernel purification (`core/tool/builtin` decoupled; unified multimodal `Attachment`, pluggable `VectorStore`, and `core/scheduler`)
 - [x] Master Mode immediate barge-in (`SetMasterMode`, `Preempt`, `SubmitInput`, `EventPreempt`, write-safe cancellation)
-- [ ] OpenTelemetry OTLP exporter bridge for `agent/observability`
+- [x] OpenTelemetry OTLP/HTTP trace & reasoning exporter (`observability.OTLPExporter`, `Agent.EnableOTLP`, `gen_ai.reasoning` spans)
 
 ## Contributing
 
