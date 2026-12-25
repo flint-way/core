@@ -30,19 +30,6 @@
 
 ---
 
-## Flintway 四仓生态
-
-Flintway 采用彻底物理隔离的四仓架构，依赖严格单向——**`core` 永远不导入任何 HTTP、SSE、CLI 或 GUI 包**：
-
-| 仓库 | 定位 | 仓库地址 |
-| :--- | :--- | :--- |
-| **`flint-way/core`** | 纯 Go 多智能体内核与 SDK（**本仓库**） | [github.com/flint-way/core](https://github.com/flint-way/core) |
-| **`flint-way/cli`** | 独立纯终端 REPL 与自动化 CLI | [github.com/flint-way/cli](https://github.com/flint-way/cli) |
-| **`flint-way/web`** | 沙箱隔离 Web 工作台与 REST/SSE 服务 | [github.com/flint-way/web](https://github.com/flint-way/web) |
-| **`flint-way/app`** | Wails v3 原生桌面工作站 | [github.com/flint-way/app](https://github.com/flint-way/app) |
-
----
-
 ## 为什么选择 Flintway Core
 
 市面上大多数自研 Agent 框架止步于百行 `for` 循环，而 **`flint-way/core`** 直接交付了可上生产的风控、容灾与可观测基础设施：

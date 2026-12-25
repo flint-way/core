@@ -30,19 +30,6 @@
 
 ---
 
-## Flintway Ecosystem
-
-Flintway is cleanly split into four independent repositories with strict unidirectional dependencies — **`core` never imports HTTP, SSE, CLI, or GUI packages**:
-
-| Repository | Role | Repository |
-| :--- | :--- | :--- |
-| **`flint-way/core`** | Pure Go agent kernel & SDK (**this repo**) | [github.com/flint-way/core](https://github.com/flint-way/core) |
-| **`flint-way/cli`** | Standalone terminal REPL & single-shot CLI | [github.com/flint-way/cli](https://github.com/flint-way/cli) |
-| **`flint-way/web`** | Sandboxed Web workspace & REST/SSE server | [github.com/flint-way/web](https://github.com/flint-way/web) |
-| **`flint-way/app`** | Native Wails v3 desktop application | [github.com/flint-way/app](https://github.com/flint-way/app) |
-
----
-
 ## Why Flintway Core
 
 Most "DIY Go agent frameworks" stop at a 100-line `for` loop. **`flint-way/core`** ships the safety, observability, and recovery primitives required to run autonomous agents in real repositories:
