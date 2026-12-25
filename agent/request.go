@@ -171,25 +171,41 @@ func messageToOpenAIContentWithOptions(m *Message, stripImages bool) interface{}
 	var imageParts []contentPart
 
 	for _, att := range m.Attachments {
-		if att.Base64 == "" {
-			continue
-		}
 		mime := resolveAttachmentMime(att)
 		name := att.Name
 		if name == "" {
 			name = "attachment"
 		}
-		if !stripImages && supportedImageMimes[mime] {
+		isImage := supportedImageMimes[mime] || att.Kind == AttachmentKindImage
+
+		if strings.TrimSpace(att.Text) != "" {
+			labelMime := mime
+			if labelMime == "" {
+				labelMime = "text/plain"
+			}
+			fmt.Fprintf(&textSB, "\n\n--- 附件: %s (%s) ---\n%s", name, labelMime, truncLong(att.Text, maxTextAttachmentBytes))
+			continue
+		}
+
+		imgRef := strings.TrimSpace(att.Base64)
+		if imgRef == "" {
+			imgRef = strings.TrimSpace(att.URL)
+		}
+		if imgRef == "" {
+			continue
+		}
+
+		if !stripImages && isImage {
 			imageParts = append(imageParts, contentPart{
 				Type: "image_url",
 				ImageURL: &struct {
 					URL    string `json:"url"`
 					Detail string `json:"detail,omitempty"`
-				}{URL: att.Base64, Detail: "auto"},
+				}{URL: imgRef, Detail: "auto"},
 			})
 			continue
 		}
-		if !supportedImageMimes[mime] && (isTextLikeMime(mime) || mime == "" || mime == "application/octet-stream") {
+		if !isImage && (isTextLikeMime(mime) || mime == "" || mime == "application/octet-stream") {
 			if textContent, ok := decodeAttachmentText(att); ok {
 				fmt.Fprintf(&textSB, "\n\n--- 附件: %s (%s) ---\n%s", name, mime, textContent)
 				continue

@@ -18,12 +18,48 @@ type RAGStore = memory.RAGStore
 type embeddingRequest = memory.EmbeddingRequest
 type embeddingResponse = memory.EmbeddingResponse
 
+type VectorStore = memory.VectorStore
+
 var (
 	NewOpenAIEmbeddingService = memory.NewOpenAIEmbeddingService
 	NewRAGStore               = memory.NewRAGStore
+	NewInMemoryVectorStore    = memory.NewInMemoryVectorStore
 	chunkText                 = memory.ChunkText
 	tokenize                  = memory.Tokenize
 )
+
+// SetRAGVectorStore 为当前 Agent 的 RAGStore 注入自定义或内存 VectorStore。
+func (a *Agent) SetRAGVectorStore(store VectorStore) {
+	a.ragMu.Lock()
+	if a.RAGStore == nil {
+		a.RAGStore = NewRAGStore(nil)
+	}
+	rag := a.RAGStore
+	a.ragMu.Unlock()
+	rag.SetVectorStore(store)
+}
+
+// AddRAGDocument 增量索引单个文档内容（按 source 幂等更新）。
+func (a *Agent) AddRAGDocument(ctx context.Context, source, content string) (int, error) {
+	a.ragMu.Lock()
+	if a.RAGStore == nil {
+		a.RAGStore = NewRAGStore(nil)
+	}
+	rag := a.RAGStore
+	a.ragMu.Unlock()
+	return rag.AddDocument(ctx, source, content)
+}
+
+// RemoveRAGSource 按来源移除 RAG 文档切片。
+func (a *Agent) RemoveRAGSource(ctx context.Context, source string) error {
+	a.ragMu.RLock()
+	rag := a.RAGStore
+	a.ragMu.RUnlock()
+	if rag == nil {
+		return nil
+	}
+	return rag.RemoveSource(ctx, source)
+}
 
 const ragTopK = memory.RagTopK
 

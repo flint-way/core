@@ -2,12 +2,28 @@ package types
 
 import "time"
 
-// Attachment 多模态附件（图片/文件）。
+// AttachmentKind 定义多模态附件的标准化类别。
+type AttachmentKind string
+
+const (
+	AttachmentKindImage    AttachmentKind = "image"
+	AttachmentKindDocument AttachmentKind = "document"
+	AttachmentKindText     AttachmentKind = "text"
+	AttachmentKindBinary   AttachmentKind = "binary"
+)
+
+// Attachment 多模态附件（图片/文档/文本/二进制）。
 type Attachment struct {
-	Name   string `json:"name"`
-	Mime   string `json:"mime"`
-	Path   string `json:"-"`
-	Base64 string `json:"base64"`
+	ID        string            `json:"id,omitempty"`
+	Kind      AttachmentKind    `json:"kind,omitempty"`
+	Name      string            `json:"name"`
+	Mime      string            `json:"mime"`
+	Path      string            `json:"-"`
+	URL       string            `json:"url,omitempty"`
+	Base64    string            `json:"base64,omitempty"`
+	Text      string            `json:"text,omitempty"`
+	SizeBytes int64             `json:"size_bytes,omitempty"`
+	Metadata  map[string]string `json:"metadata,omitempty"`
 }
 
 // Function 描述一次模型请求调用的工具函数名与 JSON 参数。

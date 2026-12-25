@@ -148,10 +148,22 @@ type RAGStore struct {
 	Chunks   []DocumentChunk
 	Embedder EmbeddingService // 可为 nil，退化为 TF-IDF
 	UseTFIDF bool             // true 时强制 TF-IDF（离线调试用）
+	store    VectorStore      // 可插拔外部向量存储（nil 时使用内置切片）
 	// TF-IDF 索引（懒构建）
 	tfidfIndex map[string]map[int]float64 // term -> chunkIdx -> tfidf
 	idf        map[string]float64
 	vocab      []string
+}
+
+// SetVectorStore 注入可插拔向量存储适配器。
+func (r *RAGStore) SetVectorStore(store VectorStore) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.store = store
+	r.tfidfIndex = nil
+	r.mu.Unlock()
 }
 
 // ChunkCount 线程安全地返回当前已加载的文档切片数量。
@@ -160,8 +172,13 @@ func (r *RAGStore) ChunkCount() int {
 		return 0
 	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return len(r.Chunks)
+	store := r.store
+	cnt := len(r.Chunks)
+	r.mu.RUnlock()
+	if store != nil {
+		return store.Count()
+	}
+	return cnt
 }
 
 const (
@@ -246,12 +263,108 @@ func (r *RAGStore) LoadDirectory(ctx context.Context, dir string) (int, error) {
 	}
 
 	r.mu.Lock()
+	store := r.store
 	r.Chunks = tmp.Chunks
 	r.tfidfIndex = tmp.tfidfIndex
 	r.idf = tmp.idf
 	r.vocab = tmp.vocab
 	r.mu.Unlock()
+	if store != nil && len(tmp.Chunks) > 0 {
+		if err := store.Upsert(ctx, tmp.Chunks); err != nil {
+			return added, fmt.Errorf("写入向量存储失败: %w", err)
+		}
+	}
 	return added, nil
+}
+
+// AddDocument 增量切分并索引单个文档（按 source 幂等覆盖旧切片）。
+func (r *RAGStore) AddDocument(ctx context.Context, source, content string) (int, error) {
+	if r == nil {
+		return 0, fmt.Errorf("RAGStore 为空")
+	}
+	source = strings.TrimSpace(source)
+	if source == "" {
+		return 0, fmt.Errorf("source 不能为空")
+	}
+	chunks := ChunkText(content, source)
+
+	r.mu.RLock()
+	embedder := r.Embedder
+	useTFIDF := r.UseTFIDF
+	store := r.store
+	r.mu.RUnlock()
+
+	if embedder != nil && !useTFIDF && len(chunks) > 0 {
+		texts := make([]string, len(chunks))
+		for i, c := range chunks {
+			texts[i] = c.Text
+		}
+		if vecs, err := embedder.Embed(ctx, texts); err == nil && len(vecs) == len(chunks) {
+			for i, v := range vecs {
+				chunks[i].Embedding = v
+			}
+		} else if err != nil {
+			log.Warn("增量文档向量化失败，保留文本以便 TF-IDF 检索", "source", source, "err", err)
+		}
+	}
+
+	if store != nil {
+		if err := store.DeleteBySource(ctx, source); err != nil {
+			return 0, fmt.Errorf("清理旧向量失败: %w", err)
+		}
+		if len(chunks) > 0 {
+			if err := store.Upsert(ctx, chunks); err != nil {
+				return 0, fmt.Errorf("写入向量存储失败: %w", err)
+			}
+		}
+		r.mu.Lock()
+		r.tfidfIndex = nil
+		r.mu.Unlock()
+		return len(chunks), nil
+	}
+
+	r.mu.Lock()
+	filtered := make([]DocumentChunk, 0, len(r.Chunks)+len(chunks))
+	for _, c := range r.Chunks {
+		if c.Source != source {
+			filtered = append(filtered, c)
+		}
+	}
+	filtered = append(filtered, chunks...)
+	r.Chunks = filtered
+	r.tfidfIndex = nil
+	r.mu.Unlock()
+	return len(chunks), nil
+}
+
+// RemoveSource 按来源路径移除文档切片并使 TF-IDF 索引失效。
+func (r *RAGStore) RemoveSource(ctx context.Context, source string) error {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	store := r.store
+	r.mu.RUnlock()
+	if store != nil {
+		if err := store.DeleteBySource(ctx, source); err != nil {
+			return err
+		}
+		r.mu.Lock()
+		r.tfidfIndex = nil
+		r.mu.Unlock()
+		return nil
+	}
+	r.mu.Lock()
+	filtered := make([]DocumentChunk, 0, len(r.Chunks))
+	for _, c := range r.Chunks {
+		if c.Source != source {
+			filtered = append(filtered, c)
+		}
+	}
+	r.Chunks = filtered
+	r.tfidfIndex = nil
+	r.mu.Unlock()
+	return nil
 }
 
 // chunkText 按自然段切分，超长段落再按字节上限硬切
@@ -377,12 +490,16 @@ func cosine(a, b []float32) float64 {
 func (r *RAGStore) Search(ctx context.Context, query string, topK int) ([]DocumentChunk, []float64, error) {
 	r.mu.RLock()
 	chunks := r.Chunks
+	store := r.store
 	embedder := r.Embedder
 	useTFIDF := r.UseTFIDF
 	r.mu.RUnlock()
 
+	if store != nil {
+		chunks = store.AllChunks()
+	}
 	if len(chunks) == 0 {
-		return nil, nil, fmt.Errorf("知识库为空，请先 LoadDirectory")
+		return nil, nil, fmt.Errorf("知识库为空，请先 LoadDirectory 或 AddDocument")
 	}
 	if topK <= 0 {
 		topK = ragTopK
@@ -393,6 +510,9 @@ func (r *RAGStore) Search(ctx context.Context, query string, topK int) ([]Docume
 		vecs, err := embedder.Embed(ctx, []string{query})
 		if err == nil && len(vecs) == 1 {
 			qv := vecs[0]
+			if store != nil {
+				return store.Search(ctx, qv, topK, ragMinVectorScore)
+			}
 			type scored struct {
 				chunk DocumentChunk
 				score float64
@@ -427,6 +547,9 @@ func (r *RAGStore) Search(ctx context.Context, query string, topK int) ([]Docume
 	if needBuild {
 		r.mu.Lock()
 		if r.tfidfIndex == nil {
+			if r.store != nil {
+				r.Chunks = r.store.AllChunks()
+			}
 			r.buildTFIDF()
 		}
 		r.mu.Unlock()

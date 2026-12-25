@@ -26,6 +26,7 @@ const (
 	EventCost          EventType = "cost"
 	EventLesson        EventType = "lesson"
 	EventTodo          EventType = "todo"
+	EventSchedule      EventType = "schedule"
 )
 
 // RetryEventData 携带同模型请求重试事件的负载。

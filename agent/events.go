@@ -26,6 +26,7 @@ const (
 	EventCost          = events.EventCost
 	EventLesson        = events.EventLesson
 	EventTodo          = events.EventTodo
+	EventSchedule      = events.EventSchedule
 )
 
 // DryRunEventData 携带预演沙箱生命周期事件：暂存、提交、验证、回滚。

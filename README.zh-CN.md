@@ -96,9 +96,9 @@ flowchart LR
     T --> MM["memory"]
     T --> MA["multiagent"]
     T --> RP["replay"]
-    T --> TB["tool & tool/builtin"]
-    PL["platform"] --> TB
-    PL --> MM
+    T --> SC["scheduler"]
+    T --> TB["tool (纯契约与注册表)"]
+    PL["platform"] --> MM
     EV --> AG["agent (薄门面公开 API)"]
     OB --> AG
     PO --> AG
@@ -107,6 +107,7 @@ flowchart LR
     MM --> AG
     MA --> AG
     RP --> AG
+    SC --> EV
     TB --> AG
 ```
 
@@ -129,18 +130,22 @@ import (
 	"log"
 
 	"github.com/flint-way/core/agent"
-	"github.com/flint-way/core/tool/builtin"
+	"github.com/flint-way/core/tool"
 )
+
+type echoTool struct{}
+
+func (e *echoTool) Definition() tool.ToolDefinition {
+	return tool.ToolDefinition{Name: "echo", Description: "Echo input"}
+}
+func (e *echoTool) Execute(_ context.Context, arg string) (string, error) { return arg, nil }
 
 func main() {
 	ag := agent.NewAgent()
 	defer ag.Close()
 
-	// 注册锁定工作区的只读/检索工具
-	sb := builtin.NewFileSandbox(".")
-	_ = ag.Register(&builtin.ListDir{FileSandbox: sb})
-	_ = ag.Register(&builtin.ReadFile{FileSandbox: sb})
-	_ = ag.Register(&builtin.GrepSearch{FileSandbox: sb})
+	// 按需注册任意实现 tool.Tool 接口的端侧或自定义工具
+	_ = ag.Register(&echoTool{})
 
 	// 订阅统一 EventBus
 	ag.Subscribe(func(ev agent.Event) {
@@ -187,10 +192,11 @@ ag.SetInteractionHandler(agent.InteractionFuncs{
 | `agent/policy` | 四级风控（`L0_SAFE` – `L3_FORBIDDEN`）、写工具真源 `IsFSWriteTool`、脱敏轮转 `audit.jsonl` |
 | `agent/model` | 多模型路由、熔断冷却故障转移、`Pricer` 价目与三闸门 `CostTracker`（soft / hard / per-run） |
 | `sandbox` | 预演暂存、`.flintway/verify.json` 事务性提交回滚、时间旅行检查点与分叉、L0 只读缓存 |
-| `memory` | 会话持久化、懒加载 RAG（Embedding ↔ TF-IDF）、双作用域经验库、三级渐进 `SKILL.md`、分层 `AGENT.md` |
+| `memory` | 会话持久化、懒加载 RAG（`VectorStore` 适配器 + 增量索引 + TF-IDF）、双作用域经验库、三级渐进 `SKILL.md`、分层 `AGENT.md` |
 | `multiagent` | 角色规范（`researcher` / `coder` / `reviewer` / `auditor`）、Kahn 环检测 DAG `run_pipeline`、`git worktree` 隔离 |
 | `replay` | 反事实轨迹回放（`DiffReplays`）与策略回归回放 |
-| `tool` / `tool/builtin` | `Tool` 契约、`MetadataProvider`、`Registry`、文件沙箱、代码检索、Git、HTTP SSRF 守卫、命令执行 |
+| `scheduler` | 纯 Go 轻量 Cron/间隔调度原语（支持 `@every` 与 5 段 Cron、JSON 持久化、panic 隔离） |
+| `tool` | `Tool`、`MetadataProvider` 与 `Registry` 纯契约（零具体业务工具绑定） |
 | `platform` | 跨平台 `~/.flintway` 配置目录（`ConfigDir`）、路径边界检查与 OS 命令沙箱辅助 |
 
 </details>
@@ -210,7 +216,7 @@ go test ./... -count=1
 - [x] 四级风控策略（`L0`–`L3`）、`InteractionHandler` 与脱敏 `audit.jsonl`
 - [x] Dry-Run 预演暂存 + `.flintway/verify.json` 原子回滚
 - [x] 时间旅行检查点、反事实 `DiffReplays` 与 DAG 多智能体流水线
-- [ ] 面向超大规模 RAG 语料的可插拔向量库适配器
+- [x] 基座纯化完成（移除 `core/tool/builtin`；新增统一多模态 `Attachment`、可插拔 `VectorStore` 与 `core/scheduler`）
 - [ ] `agent/observability` 对接 OpenTelemetry OTLP 导出桥
 
 ## 参与贡献

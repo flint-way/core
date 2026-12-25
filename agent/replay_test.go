@@ -9,8 +9,27 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/flint-way/core/tool/builtin"
+	"github.com/flint-way/core/tool"
 )
+
+type replayStubTool struct {
+	name      string
+	mutatesFS bool
+	fn        func(ctx context.Context, arg string) (string, error)
+}
+
+func (r *replayStubTool) Definition() tool.ToolDefinition {
+	return tool.ToolDefinition{Name: r.name, Description: r.name, Parameters: map[string]any{"type": "object"}}
+}
+func (r *replayStubTool) Metadata() tool.ToolMetadata {
+	if r.mutatesFS {
+		return tool.ToolMetadata{Category: tool.CategoryWrite, SideEffect: true, MutatesFS: true}
+	}
+	return tool.ToolMetadata{Category: tool.CategoryRead, ReadOnly: true}
+}
+func (r *replayStubTool) Execute(ctx context.Context, arg string) (string, error) {
+	return r.fn(ctx, arg)
+}
 
 // textRound 构造一轮“模型直接返回文本”的 SSE 数据（回放测试用）。
 func textRound(content string) string {
@@ -214,9 +233,36 @@ func TestReplayTraceToolDenyUnattendedL2(t *testing.T) {
 	a := newScriptedAgent(t, llm)
 	a.WorkDir = t.TempDir()
 	a.TraceDir = t.TempDir()
-	sb := builtin.NewFileSandbox(a.WorkDir)
-	_ = a.Register(&builtin.WriteFile{FileSandbox: sb})
-	_ = a.Register(&builtin.DeleteFile{FileSandbox: sb})
+	_ = a.Register(&replayStubTool{
+		name:      "write_file",
+		mutatesFS: true,
+		fn: func(_ context.Context, arg string) (string, error) {
+			var p struct {
+				Path    string `json:"path"`
+				Content string `json:"content"`
+			}
+			if err := json.Unmarshal([]byte(arg), &p); err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(filepath.Join(a.WorkDir, p.Path), []byte(p.Content), 0o644); err != nil {
+				return "", err
+			}
+			return "ok", nil
+		},
+	})
+	_ = a.Register(&replayStubTool{
+		name:      "delete_file",
+		mutatesFS: true,
+		fn: func(_ context.Context, arg string) (string, error) {
+			var p struct {
+				Path string `json:"path"`
+			}
+			if err := json.Unmarshal([]byte(arg), &p); err != nil {
+				return "", err
+			}
+			return "ok", os.Remove(filepath.Join(a.WorkDir, p.Path))
+		},
+	})
 	a.SetInteractionHandler(InteractionFuncs{
 		OnConfirmTool: func(_ context.Context, _ ToolCall) (bool, string) {
 			t.Error("parent approval hook must not be reachable from replay child")
@@ -256,8 +302,10 @@ func TestReplayTraceRunsEndToEndWithMockLLM(t *testing.T) {
 	a := newScriptedAgent(t, llm)
 	a.WorkDir = t.TempDir()
 	a.TraceDir = t.TempDir()
-	sb := builtin.NewFileSandbox(a.WorkDir)
-	_ = a.Register(&builtin.ReadFile{FileSandbox: sb})
+	_ = a.Register(&replayStubTool{
+		name: "read_file",
+		fn:   func(_ context.Context, _ string) (string, error) { return "ok", nil },
+	})
 	a.RecordTrace(TraceEvent{Type: "user_prompt", Status: "ok", Detail: "just answer", RunID: "e2e-run"})
 
 	res, err := a.ReplayTrace(context.Background(), "e2e-run", ReplayOptions{})

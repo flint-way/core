@@ -96,9 +96,9 @@ flowchart LR
     T --> MM["memory"]
     T --> MA["multiagent"]
     T --> RP["replay"]
-    T --> TB["tool & tool/builtin"]
-    PL["platform"] --> TB
-    PL --> MM
+    T --> SC["scheduler"]
+    T --> TB["tool (Contracts & Registry)"]
+    PL["platform"] --> MM
     EV --> AG["agent (Thin Public Facade)"]
     OB --> AG
     PO --> AG
@@ -107,6 +107,7 @@ flowchart LR
     MM --> AG
     MA --> AG
     RP --> AG
+    SC --> EV
     TB --> AG
 ```
 
@@ -129,18 +130,22 @@ import (
 	"log"
 
 	"github.com/flint-way/core/agent"
-	"github.com/flint-way/core/tool/builtin"
+	"github.com/flint-way/core/tool"
 )
+
+type echoTool struct{}
+
+func (e *echoTool) Definition() tool.ToolDefinition {
+	return tool.ToolDefinition{Name: "echo", Description: "Echo input"}
+}
+func (e *echoTool) Execute(_ context.Context, arg string) (string, error) { return arg, nil }
 
 func main() {
 	ag := agent.NewAgent()
 	defer ag.Close()
 
-	// Register workspace-confined read/search tools
-	sb := builtin.NewFileSandbox(".")
-	_ = ag.Register(&builtin.ListDir{FileSandbox: sb})
-	_ = ag.Register(&builtin.ReadFile{FileSandbox: sb})
-	_ = ag.Register(&builtin.GrepSearch{FileSandbox: sb})
+	// Register any custom or client-provided tool implementing tool.Tool
+	_ = ag.Register(&echoTool{})
 
 	// Subscribe to unified EventBus
 	ag.Subscribe(func(ev agent.Event) {
@@ -187,10 +192,11 @@ ag.SetInteractionHandler(agent.InteractionFuncs{
 | `agent/policy` | Four-tier risk control (`L0_SAFE` – `L3_FORBIDDEN`), single-source `IsFSWriteTool`, and `***MASKED***` rotating `audit.jsonl` |
 | `agent/model` | Multi-model router, circuit-breaker cooldown failover, `Pricer`, and 3-gate `CostTracker` (soft / hard / per-run) |
 | `sandbox` | Dry-run staging, `.flintway/verify.json` transactional commit/rollback, time-travel checkpoints, and L0 read-only cache |
-| `memory` | Session persistence, lazy RAG (Embedding ↔ TF-IDF), dual-scope experience store, 3-tier `SKILL.md`, layered `AGENT.md` |
+| `memory` | Session persistence, lazy RAG (`VectorStore` + incremental indexing + TF-IDF), experience store, `SKILL.md`, `AGENT.md` |
 | `multiagent` | Role specs (`researcher`, `coder`, `reviewer`, `auditor`), Kahn-checked DAG `run_pipeline`, `git worktree` isolation |
 | `replay` | Counterfactual trace replay (`DiffReplays`) and policy regression replay |
-| `tool` / `tool/builtin` | `Tool` interface, `MetadataProvider`, `Registry`, file sandbox, code search, git, HTTP SSRF guard, command runner |
+| `scheduler` | Pure Go cron/interval scheduling primitive (`@every`, 5-field cron, JSON persistence, panic isolation) |
+| `tool` | Pure `Tool`, `MetadataProvider`, and `Registry` contracts (zero concrete business tools) |
 | `platform` | Cross-platform `~/.flintway` config dir (`ConfigDir`), path boundary guards, and OS command sandbox helpers |
 
 </details>
@@ -210,7 +216,7 @@ go test ./... -count=1
 - [x] 4-tier Risk Policy (`L0`–`L3`), `InteractionHandler`, and redacted `audit.jsonl`
 - [x] Dry-Run staging + `.flintway/verify.json` atomic rollback
 - [x] Time-Travel checkpoints, counterfactual `DiffReplays`, and DAG multi-agent pipelines
-- [ ] Pluggable vector store adapters for large-scale RAG corpora
+- [x] Pure kernel purification (`core/tool/builtin` decoupled; unified multimodal `Attachment`, pluggable `VectorStore`, and `core/scheduler`)
 - [ ] OpenTelemetry OTLP exporter bridge for `agent/observability`
 
 ## Contributing
