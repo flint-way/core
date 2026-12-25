@@ -2,7 +2,7 @@ package agent
 
 import (
 	"context"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/tool"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -150,7 +150,7 @@ func TestMaxRunDurationGracefulWrapUp(t *testing.T) {
 
 func TestSkillsProgressiveDisclosureAndTraversalGuard(t *testing.T) {
 	ws := t.TempDir()
-	skillDir := filepath.Join(ws, ".goagent", "skills", "deploy-check")
+	skillDir := filepath.Join(ws, ".flintway", "skills", "deploy-check")
 	refDir := filepath.Join(skillDir, "references")
 	if err := os.MkdirAll(refDir, 0755); err != nil {
 		t.Fatal(err)

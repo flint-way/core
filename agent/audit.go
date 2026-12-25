@@ -1,8 +1,8 @@
 package agent
 
 import (
-	"github.com/goagent/core/agent/policy"
-	"github.com/goagent/core/platform"
+	"github.com/flint-way/core/agent/policy"
+	"github.com/flint-way/core/platform"
 	"path/filepath"
 )
 

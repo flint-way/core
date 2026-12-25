@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/goagent/core/platform"
+	"github.com/flint-way/core/platform"
 	"io"
 	"net/http"
 	"os"
@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// ModelStoreData 是持久化到 ~/.goagent/models.json 的模型配置结构。
+// ModelStoreData 是持久化到 ~/.flintway/models.json 的模型配置结构。
 type ModelStoreData struct {
 	Current   string          `json:"current,omitempty"`
 	Models    []string        `json:"models,omitempty"`
@@ -411,7 +411,7 @@ func (a *Agent) SyncRemoteModels(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// EnableModelStore 启用模型列表与自定义端点的持久化存储（path 为空时默认 ~/.goagent/models.json）。
+// EnableModelStore 启用模型列表与自定义端点的持久化存储（path 为空时默认 ~/.flintway/models.json）。
 // 若文件已存在则加载并与当前环境变量模型配置合并恢复。
 func (a *Agent) EnableModelStore(path string) error {
 	path = strings.TrimSpace(path)

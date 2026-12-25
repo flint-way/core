@@ -34,8 +34,8 @@ func CreateWorktree(ctx context.Context, repoDir, name string) (*WorktreeSession
 		safeName = "worker"
 	}
 	ts := time.Now().UnixNano()
-	branch := fmt.Sprintf("agent/%s-%d", safeName, ts)
-	wtDir := filepath.Join(os.TempDir(), fmt.Sprintf("goagent_wt_%s_%d", safeName, ts))
+	branch := fmt.Sprintf("github.com/flint-way/flintway/%s-%d", safeName, ts)
+	wtDir := filepath.Join(os.TempDir(), fmt.Sprintf("flintway_wt_%s_%d", safeName, ts))
 
 	addCmd := exec.CommandContext(ctx, "git", "-C", repoRoot, "worktree", "add", "-b", branch, wtDir)
 	if out, err := addCmd.CombinedOutput(); err != nil {

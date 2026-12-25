@@ -35,7 +35,7 @@ type HookRule struct {
 	TimeoutSec int    `json:"timeout_sec,omitempty"`
 }
 
-// HooksConfig 为 .goagent/hooks.json 的配置结构。
+// HooksConfig 为 .flintway/hooks.json 的配置结构。
 type HooksConfig struct {
 	Hooks map[HookEvent][]HookRule `json:"hooks"`
 }
@@ -53,7 +53,7 @@ type HookEngine struct {
 	Config  *HooksConfig
 }
 
-// LoadHooksConfig 按全局 ~/.goagent/hooks.json -> 项目 <workDir>/.goagent/hooks.json 顺序合并加载。
+// LoadHooksConfig 按全局 ~/.flintway/hooks.json -> 项目 <workDir>/.flintway/hooks.json 顺序合并加载。
 // 遇到未知事件键（如拼写错误）时记录告警并忽略，便于配置者发现拼写错误。
 func LoadHooksConfig(workDir string) *HooksConfig {
 	merged := &HooksConfig{
@@ -61,10 +61,10 @@ func LoadHooksConfig(workDir string) *HooksConfig {
 	}
 	var paths []string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		paths = append(paths, filepath.Join(home, ".goagent", "hooks.json"))
+		paths = append(paths, filepath.Join(home, ".flintway", "hooks.json"))
 	}
 	if strings.TrimSpace(workDir) != "" {
-		paths = append(paths, filepath.Join(workDir, ".goagent", "hooks.json"))
+		paths = append(paths, filepath.Join(workDir, ".flintway", "hooks.json"))
 	}
 	for _, p := range paths {
 		data, err := os.ReadFile(p)

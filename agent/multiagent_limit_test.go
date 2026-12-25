@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goagent/core/multiagent"
+	"github.com/flint-way/core/multiagent"
 )
 
 // 子智能体并发池：同一时刻最多 SubAgentConcurrent 个子任务在跑，其余阻塞等待槽位。

@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/goagent/core/agent/observability"
-	"github.com/goagent/core/platform"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/agent/observability"
+	"github.com/flint-way/core/platform"
+	"github.com/flint-way/core/tool"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -44,7 +44,7 @@ type SkillRegistry struct {
 	order  []string
 }
 
-// DiscoverSkills 扫描全局 (~/.goagent/skills) 与工作区 (<workDir>/.goagent/skills) 下的 SKILL.md，
+// DiscoverSkills 扫描全局 (~/.flintway/skills) 与工作区 (<workDir>/.flintway/skills) 下的 SKILL.md，
 // 仅解析前 4KB 元数据构建 L1 索引，工作区同名技能覆盖全局技能。
 func DiscoverSkills(workDir string) *SkillRegistry {
 	reg := &SkillRegistry{
@@ -64,7 +64,7 @@ func DiscoverSkills(workDir string) *SkillRegistry {
 		roots = append(roots, struct {
 			dir   string
 			scope string
-		}{dir: filepath.Join(platform.ExpandHome(workDir), ".goagent", "skills"), scope: "workspace"})
+		}{dir: filepath.Join(platform.ExpandHome(workDir), ".flintway", "skills"), scope: "workspace"})
 	}
 
 	for _, r := range roots {

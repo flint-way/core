@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/tool"
 )
 
 // fakeEchoTool 一个最小工具，用于驱动 execTool 走完整路径。

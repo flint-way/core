@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/goagent/core/agent/observability"
-	"github.com/goagent/core/multiagent"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/agent/observability"
+	"github.com/flint-way/core/multiagent"
+	"github.com/flint-way/core/tool"
 )
 
 type PipelineNode = multiagent.PipelineNode

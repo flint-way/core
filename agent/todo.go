@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/goagent/core/tool"
-	"github.com/goagent/core/types"
+	"github.com/flint-way/core/tool"
+	"github.com/flint-way/core/types"
 	"strings"
 )
 

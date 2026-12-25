@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/log"
-	"github.com/goagent/core/memory"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/memory"
+	"github.com/flint-way/core/tool"
 )
 
 type DocumentChunk = memory.DocumentChunk

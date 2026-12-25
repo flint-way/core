@@ -12,13 +12,13 @@ import (
 	"time"
 
 	"github.com/charmbracelet/log"
-	"github.com/goagent/core/agent/observability"
+	"github.com/flint-way/core/agent/observability"
 )
 
 // maxVerifyOutputBytes 验证命令输出回灌上下文/审计前的截断上限。
 const maxVerifyOutputBytes = 8000
 
-// VerifyConfig 为 .goagent/verify.json 的配置结构：由人（而非模型）声明的项目级验证命令，
+// VerifyConfig 为 .flintway/verify.json 的配置结构：由人（而非模型）声明的项目级验证命令，
 // 作为预演提交（CommitStaged）的事务后置条件。
 //
 //	{
@@ -80,15 +80,15 @@ type CommandVerifier struct {
 	Config VerifyConfig
 }
 
-// LoadVerifyConfig 按项目 <workDir>/.goagent/verify.json → 全局 ~/.goagent/verify.json 顺序加载；
+// LoadVerifyConfig 按项目 <workDir>/.flintway/verify.json → 全局 ~/.flintway/verify.json 顺序加载；
 // 项目级优先。两者都不存在时返回 nil（表示未配置验证，CommitStaged 行为与之前完全一致）。
 func LoadVerifyConfig(workDir string) *VerifyConfig {
 	var paths []string
 	if strings.TrimSpace(workDir) != "" {
-		paths = append(paths, filepath.Join(workDir, ".goagent", "verify.json"))
+		paths = append(paths, filepath.Join(workDir, ".flintway", "verify.json"))
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		paths = append(paths, filepath.Join(home, ".goagent", "verify.json"))
+		paths = append(paths, filepath.Join(home, ".flintway", "verify.json"))
 	}
 	for _, p := range paths {
 		data, err := os.ReadFile(p)

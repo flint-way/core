@@ -2,7 +2,7 @@ package model
 
 import (
 	"encoding/json"
-	"github.com/goagent/core/agent/observability"
+	"github.com/flint-way/core/agent/observability"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -107,10 +107,10 @@ func newPricerFrom(cfg PricingConfig, source string) *Pricer {
 	return p
 }
 
-// DefaultPricingPath 返回 ~/.goagent/pricing.json。
+// DefaultPricingPath 返回 ~/.flintway/pricing.json。
 func DefaultPricingPath() string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".goagent", "pricing.json")
+		return filepath.Join(home, ".flintway", "pricing.json")
 	}
 	return ""
 }

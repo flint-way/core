@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goagent/core/agent/observability"
+	"github.com/flint-way/core/agent/observability"
 )
 
 const (

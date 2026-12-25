@@ -2,7 +2,7 @@ package agent
 
 import (
 	"context"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/tool"
 	"path/filepath"
 	"sync/atomic"
 	"testing"

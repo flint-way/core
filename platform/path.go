@@ -72,13 +72,13 @@ func IsSubPath(root, target string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
-// ConfigDir 返回 GoAgent 的跨平台配置与状态目录（默认 ~/.goagent）。
+// ConfigDir 返回 Flintway 的跨平台配置与状态目录（默认 ~/.flintway）。
 func ConfigDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return ".goagent"
+		return ".flintway"
 	}
-	return filepath.Join(home, ".goagent")
+	return filepath.Join(home, ".flintway")
 }
 
 // NormalizeNewlines 将 Windows CRLF 换行统一归一化为 LF。

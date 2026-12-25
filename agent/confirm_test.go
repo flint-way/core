@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/tool"
 )
 
 // confirmTool 是确认钩子测试用的工具：记录是否真的被执行，可按需挂起等待放行。

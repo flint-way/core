@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/tool"
 	"io"
 	"net/http"
 	"net/http/httptest"

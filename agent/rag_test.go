@@ -80,7 +80,7 @@ func TestRAGTFIDFSearch(t *testing.T) {
 
 func TestRetrieveAndInject(t *testing.T) {
 	dir := t.TempDir()
-	doc := "# 项目说明\n\nGoAgent 支持 Function Calling 工具调用与流式输出。\n\n记忆功能支持多会话管理。"
+	doc := "# 项目说明\n\nFlintway 支持 Function Calling 工具调用与流式输出。\n\n记忆功能支持多会话管理。"
 	if err := os.WriteFile(filepath.Join(dir, "guide.md"), []byte(doc), 0644); err != nil {
 		t.Fatal(err)
 	}

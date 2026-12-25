@@ -18,8 +18,8 @@ import (
 	"time"
 
 	"github.com/charmbracelet/log"
-	"github.com/goagent/core/multiagent"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/multiagent"
+	"github.com/flint-way/core/tool"
 )
 
 const (

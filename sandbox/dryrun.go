@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goagent/core/agent/observability"
-	"github.com/goagent/core/agent/policy"
-	"github.com/goagent/core/types"
+	"github.com/flint-way/core/agent/observability"
+	"github.com/flint-way/core/agent/policy"
+	"github.com/flint-way/core/types"
 )
 
 // StagedAction 描述预演模式下被暂存的写/执行操作。

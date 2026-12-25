@@ -1,7 +1,7 @@
 package model
 
 import (
-	"github.com/goagent/core/agent/observability"
+	"github.com/flint-way/core/agent/observability"
 	"sync"
 	"time"
 )

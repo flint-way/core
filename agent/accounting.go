@@ -1,6 +1,6 @@
 package agent
 
-import "github.com/goagent/core/agent/model"
+import "github.com/flint-way/core/agent/model"
 
 type CostLimits = model.CostLimits
 type CostEvent = model.CostEvent

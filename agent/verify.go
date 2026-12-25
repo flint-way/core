@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"github.com/goagent/core/sandbox"
+	"github.com/flint-way/core/sandbox"
 )
 
 type VerifyConfig = sandbox.VerifyConfig

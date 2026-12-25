@@ -1,8 +1,8 @@
 package agent
 
 import (
-	"github.com/goagent/core/agent/observability"
-	"github.com/goagent/core/platform"
+	"github.com/flint-way/core/agent/observability"
+	"github.com/flint-way/core/platform"
 	"path/filepath"
 	"strings"
 	"time"

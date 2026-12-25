@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/tool"
 )
 
 type stubWriteTool struct{}

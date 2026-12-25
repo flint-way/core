@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/tool"
 )
 
 const (

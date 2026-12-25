@@ -1,6 +1,6 @@
 package agent
 
-import "github.com/goagent/core/multiagent"
+import "github.com/flint-way/core/multiagent"
 
 type WorktreeSession = multiagent.WorktreeSession
 

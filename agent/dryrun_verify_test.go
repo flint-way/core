@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/tool"
 )
 
 // fakeVerifier 可编程的验证器：控制通过/失败并记录调用次数。

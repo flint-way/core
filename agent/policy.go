@@ -1,8 +1,8 @@
 package agent
 
 import (
-	"github.com/goagent/core/agent/policy"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/agent/policy"
+	"github.com/flint-way/core/tool"
 )
 
 const (

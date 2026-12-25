@@ -14,7 +14,7 @@ func TestGitWorktreeLifecycle(t *testing.T) {
 		t.Skip("git not installed")
 	}
 
-	repoDir, err := os.MkdirTemp("", "goagent_wt_repo_*")
+	repoDir, err := os.MkdirTemp("", "flintway_wt_repo_*")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,7 @@ package memory
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/goagent/core/types"
+	"github.com/flint-way/core/types"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -34,7 +34,7 @@ type MemoryStore struct {
 func NewMemoryStore(dir string) (*MemoryStore, error) {
 	if dir == "" {
 		home, _ := os.UserHomeDir()
-		dir = filepath.Join(home, ".goagent", "sessions")
+		dir = filepath.Join(home, ".flintway", "sessions")
 	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, fmt.Errorf("创建存储目录失败: %w", err)

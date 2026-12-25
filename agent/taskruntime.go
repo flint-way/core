@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/goagent/core/platform"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/platform"
+	"github.com/flint-way/core/tool"
 )
 
 // TaskState 描述后台进程任务状态。

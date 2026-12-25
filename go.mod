@@ -1,4 +1,4 @@
-module github.com/goagent/core
+module github.com/flint-way/core
 
 go 1.27.3
 

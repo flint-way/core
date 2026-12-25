@@ -2,7 +2,7 @@ package agent
 
 import (
 	"fmt"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/tool"
 	"net/http"
 	"os"
 	"sort"
@@ -94,10 +94,10 @@ type Agent struct {
 	// DryRun 预演沙箱管理器（拦截写操作进入暂存队列，支持一键原子提交或丢弃）。
 	DryRun *DryRunManager `json:"-"`
 
-	// Verifier 预演提交后的项目级验证器（由 bootstrap 按 .goagent/verify.json 注入；nil = 不验证）。
+	// Verifier 预演提交后的项目级验证器（由 bootstrap 按 .flintway/verify.json 注入；nil = 不验证）。
 	// CommitStaged 执行完暂存操作后调用；验证失败且配置为 rollback 时回滚本次提交涉及的全部文件。
 	Verifier Verifier `json:"-"`
-	// ReloadVerifier 在工作目录变化后重新读取 .goagent/verify.json 并刷新 Verifier（由 bootstrap 绑定）。
+	// ReloadVerifier 在工作目录变化后重新读取 .flintway/verify.json 并刷新 Verifier（由 bootstrap 绑定）。
 	ReloadVerifier func() bool `json:"-"`
 	// FileHistoryMark 返回文件快照栈当前深度（事务起点标记），由 bootstrap 绑定到 FileSandbox.History.Mark。
 	FileHistoryMark func() int `json:"-"`
@@ -107,7 +107,7 @@ type Agent struct {
 	// ToolDiscovery 动态工具发现控制器（超出阈值时仅挂载核心工具，通过 search_tools 按需解锁）。
 	ToolDiscovery *ToolDiscovery `json:"-"`
 
-	// ScratchDir 大工具输出落盘目录（为空时回退 ~/.goagent/scratch）。
+	// ScratchDir 大工具输出落盘目录（为空时回退 ~/.flintway/scratch）。
 	ScratchDir string `json:"-"`
 	// EnablePromptCache 是否在请求静态 system 消息上附加 cache_control 断点。
 	EnablePromptCache bool `json:"enable_prompt_cache,omitempty"`
@@ -136,7 +136,7 @@ type Agent struct {
 	mcpMu      sync.Mutex
 	mcpClients []*MCPClient
 
-	// TraceDir 运行态 JSONL 轨迹目录（默认 ~/.goagent/traces）。
+	// TraceDir 运行态 JSONL 轨迹目录（默认 ~/.flintway/traces）。
 	TraceDir string `json:"-"`
 	// DisableTrace 关闭磁盘轨迹记录。
 	DisableTrace bool `json:"-"`
@@ -304,7 +304,7 @@ func NewAgent() *Agent {
 		Events:       NewEventBus(),
 	}
 	ag.Tasks = ag.initTaskManager()
-	// 美元成本核算：COST_TRACKING=1 或设置了任一 COST_*_USD 时启用；价目表从 ~/.goagent/pricing.json 覆盖
+	// 美元成本核算：COST_TRACKING=1 或设置了任一 COST_*_USD 时启用；价目表从 ~/.flintway/pricing.json 覆盖
 	costLimits := CostLimits{
 		SoftLimitUSD: parseEnvFloat("COST_SOFT_LIMIT_USD"),
 		HardLimitUSD: parseEnvFloat("COST_HARD_LIMIT_USD"),

@@ -2,7 +2,7 @@ package builtin
 
 import (
 	"fmt"
-	"github.com/goagent/core/platform"
+	"github.com/flint-way/core/platform"
 	"os"
 	"path/filepath"
 )

@@ -1,6 +1,6 @@
 package agent
 
-import "github.com/goagent/core/memory"
+import "github.com/flint-way/core/memory"
 
 type Session = memory.Session
 type MemoryStore = memory.MemoryStore

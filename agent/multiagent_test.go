@@ -84,7 +84,7 @@ func TestSubAgentToolValidation(t *testing.T) {
 func TestSubAgentToolExecutesChild(t *testing.T) {
 	// 用本地 httptest 模拟一个不做工具调用、直接回复的 LLM
 	server := newMockLLMServer(t, mockLLMConfig{
-		content: "调研完成：GoAgent 是一个 Go 语言 AI Agent 学习项目。",
+		content: "调研完成：Flintway 是一个 Go 语言 AI Agent 学习项目。",
 	})
 	defer server.Close()
 
@@ -99,7 +99,7 @@ func TestSubAgentToolExecutesChild(t *testing.T) {
 		SystemPrompt: "你是调研专家",
 		parent:       a,
 	}
-	out, err := sub.Execute(context.Background(), `{"task": "调研 GoAgent 项目"}`)
+	out, err := sub.Execute(context.Background(), `{"task": "调研 Flintway 项目"}`)
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestSubAgentToolExecutesChild(t *testing.T) {
 func TestRAGNotInheritedByChild(t *testing.T) {
 	// 建一个临时知识库
 	dir := t.TempDir()
-	doc := "# 说明\n\nGoAgent 支持多智能体协同。"
+	doc := "# 说明\n\nFlintway 支持多智能体协同。"
 	if err := os.WriteFile(filepath.Join(dir, "a.md"), []byte(doc), 0644); err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/tool"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"

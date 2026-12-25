@@ -7,8 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/goagent/core/platform"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/platform"
+	"github.com/flint-way/core/tool"
 	"os"
 	"path/filepath"
 	"sort"
@@ -53,7 +53,7 @@ func NewExperienceStore(globalPath, workspaceDir string) *ExperienceStore {
 
 	var wPath string
 	if strings.TrimSpace(workspaceDir) != "" {
-		wPath = filepath.Join(platform.ExpandHome(workspaceDir), ".goagent", "experiences.jsonl")
+		wPath = filepath.Join(platform.ExpandHome(workspaceDir), ".flintway", "experiences.jsonl")
 	}
 
 	store := &ExperienceStore{

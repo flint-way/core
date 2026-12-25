@@ -216,7 +216,7 @@ func (m *mockMCPCaller) Call(ctx context.Context, name string, arguments map[str
 
 func TestLoadMCPConfigs(t *testing.T) {
 	dir := t.TempDir()
-	cfgDir := filepath.Join(dir, ".goagent")
+	cfgDir := filepath.Join(dir, ".flintway")
 	if err := os.MkdirAll(cfgDir, 0755); err != nil {
 		t.Fatal(err)
 	}

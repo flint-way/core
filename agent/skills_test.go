@@ -11,7 +11,7 @@ import (
 
 func TestSkillsL2MetadataAndScriptExecution(t *testing.T) {
 	ws := t.TempDir()
-	skillDir := filepath.Join(ws, ".goagent", "skills", "pipe-demo")
+	skillDir := filepath.Join(ws, ".flintway", "skills", "pipe-demo")
 	for _, sub := range []string{"references", "assets", "scripts"} {
 		if err := os.MkdirAll(filepath.Join(skillDir, sub), 0755); err != nil {
 			t.Fatal(err)
@@ -132,7 +132,7 @@ func TestRunSkillScriptPolicyAndDiscovery(t *testing.T) {
 
 func TestSubAgentsInheritSkillsByRole(t *testing.T) {
 	ws := t.TempDir()
-	skillDir := filepath.Join(ws, ".goagent", "skills", "review-guide")
+	skillDir := filepath.Join(ws, ".flintway", "skills", "review-guide")
 	if err := os.MkdirAll(skillDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +172,9 @@ func TestSubAgentsInheritSkillsByRole(t *testing.T) {
 }
 
 func TestWorkspaceFiveDesignPatternSkillsDiscovered(t *testing.T) {
+	if _, err := os.Stat(filepath.Join("..", "..", ".flintway", "skills")); os.IsNotExist(err) {
+		t.Skip("monorepo .flintway/skills not present in standalone core checkout")
+	}
 	// go test ./... 的工作目录为 <repo>/core/agent，工作区根目录为 ../..
 	reg := DiscoverSkills("../..")
 	expected := []struct {

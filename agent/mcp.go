@@ -23,12 +23,12 @@ import (
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/tool"
 )
 
 const (
 	mcpProtocolVersion = "2024-11-05"
-	mcpClientName      = "goagent"
+	mcpClientName      = "flintway"
 	mcpClientVersion   = "0.1.0"
 	mcpInitTimeout     = 30 * time.Second
 	mcpDefaultTimeout  = 120 * time.Second
@@ -249,16 +249,16 @@ type MCPServerConfig struct {
 	Disabled bool     `json:"disabled,omitempty"`
 }
 
-// LoadMCPConfigs 从 ~/.goagent/mcp.json 与 <workDir>/.goagent/mcp.json 读取多 Server 配置（同名项目级覆盖全局）。
+// LoadMCPConfigs 从 ~/.flintway/mcp.json 与 <workDir>/.flintway/mcp.json 读取多 Server 配置（同名项目级覆盖全局）。
 func LoadMCPConfigs(workDir string) []MCPServerConfig {
 	byName := make(map[string]MCPServerConfig)
 	var order []string
 	var paths []string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		paths = append(paths, filepath.Join(home, ".goagent", "mcp.json"))
+		paths = append(paths, filepath.Join(home, ".flintway", "mcp.json"))
 	}
 	if strings.TrimSpace(workDir) != "" {
-		paths = append(paths, filepath.Join(workDir, ".goagent", "mcp.json"))
+		paths = append(paths, filepath.Join(workDir, ".flintway", "mcp.json"))
 	}
 	for _, p := range paths {
 		data, err := os.ReadFile(p)

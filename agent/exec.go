@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/goagent/core/agent/observability"
-	"github.com/goagent/core/agent/policy"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/agent/observability"
+	"github.com/flint-way/core/agent/policy"
+	"github.com/flint-way/core/tool"
 	"math"
 	"os"
 	"path/filepath"
@@ -565,7 +565,7 @@ func fitToolResult(toolName, result string) string {
 	if len(result) <= maxToolResultBytes {
 		return result
 	}
-	path := filepath.Join(os.TempDir(), fmt.Sprintf("goagent_tool_%s_%d.txt", toolName, time.Now().UnixNano()))
+	path := filepath.Join(os.TempDir(), fmt.Sprintf("flintway_tool_%s_%d.txt", toolName, time.Now().UnixNano()))
 	if err := os.WriteFile(path, []byte(result), 0644); err != nil {
 		return truncLong(result, maxToolResultBytes)
 	}

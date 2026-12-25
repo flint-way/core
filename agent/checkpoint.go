@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/goagent/core/sandbox"
+	"github.com/flint-way/core/sandbox"
 )
 
 const defaultMaxCheckpoints = 30

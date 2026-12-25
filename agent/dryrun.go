@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/log"
-	"github.com/goagent/core/sandbox"
+	"github.com/flint-way/core/sandbox"
 )
 
 type StagedAction = sandbox.StagedAction

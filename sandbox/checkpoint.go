@@ -2,7 +2,7 @@ package sandbox
 
 import (
 	"fmt"
-	"github.com/goagent/core/types"
+	"github.com/flint-way/core/types"
 	"strings"
 	"sync"
 	"time"

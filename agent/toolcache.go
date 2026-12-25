@@ -1,6 +1,6 @@
 package agent
 
-import "github.com/goagent/core/sandbox"
+import "github.com/flint-way/core/sandbox"
 
 const (
 	defaultToolCacheTTL        = sandbox.DefaultToolCacheTTL

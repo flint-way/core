@@ -1,6 +1,6 @@
 package agent
 
-import "github.com/goagent/core/types"
+import "github.com/flint-way/core/types"
 
 type Attachment = types.Attachment
 type Message = types.Message

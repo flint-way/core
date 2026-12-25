@@ -3,7 +3,7 @@ package policy
 import (
 	"bufio"
 	"encoding/json"
-	"github.com/goagent/core/agent/observability"
+	"github.com/flint-way/core/agent/observability"
 	"os"
 	"path/filepath"
 	"sync"

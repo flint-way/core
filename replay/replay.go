@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/goagent/core/agent/observability"
-	"github.com/goagent/core/agent/policy"
-	"github.com/goagent/core/types"
+	"github.com/flint-way/core/agent/observability"
+	"github.com/flint-way/core/agent/policy"
+	"github.com/flint-way/core/types"
 )
 
 // ReplayOptions 描述一次反事实回放的变量。

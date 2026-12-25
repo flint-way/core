@@ -11,15 +11,15 @@ import (
 const MaxAgentMDRunes = 12000
 
 // LoadAgentMD 分层加载用户指令文件：
-//  1. 全局层：~/.goagent/AGENT.md（跨项目偏好）
+//  1. 全局层：~/.flintway/AGENT.md（跨项目偏好）
 //  2. 项目层：<workDir>/AGENT.md（当前项目规则，冲突时更具体，故排在后面）
 //
 // 单文件超过 12000 字符时截断并标注。两层均不存在时返回空串。
 func LoadAgentMD(workDir string) string {
 	var sections []string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if s := readAgentMDFile(filepath.Join(home, ".goagent", "AGENT.md")); s != "" {
-			sections = append(sections, "### 全局指令（~/.goagent/AGENT.md）\n"+s)
+		if s := readAgentMDFile(filepath.Join(home, ".flintway", "AGENT.md")); s != "" {
+			sections = append(sections, "### 全局指令（~/.flintway/AGENT.md）\n"+s)
 		}
 	}
 	if workDir == "" {

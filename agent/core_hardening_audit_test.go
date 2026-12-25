@@ -30,7 +30,7 @@ func TestAuditMasksSecretsAndRotates(t *testing.T) {
 
 func TestRAGStoreConcurrentLoadAndSearch(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "doc.md"), []byte("GoAgent 支持并发安全的 RAGStore 检索与动态重载。"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "doc.md"), []byte("Flintway 支持并发安全的 RAGStore 检索与动态重载。"), 0644); err != nil {
 		t.Fatal(err)
 	}
 

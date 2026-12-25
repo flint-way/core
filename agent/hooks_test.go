@@ -12,7 +12,7 @@ import (
 
 func TestLoadHooksConfigAndRun(t *testing.T) {
 	dir := t.TempDir()
-	cfgDir := filepath.Join(dir, ".goagent")
+	cfgDir := filepath.Join(dir, ".flintway")
 	if err := os.MkdirAll(cfgDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestHookPreCompactBlocks(t *testing.T) {
 // TestLoadHooksConfigWarnsUnknownEvent 验证未知事件键被忽略且已知事件正常合并。
 func TestLoadHooksConfigWarnsUnknownEvent(t *testing.T) {
 	dir := t.TempDir()
-	cfgDir := filepath.Join(dir, ".goagent")
+	cfgDir := filepath.Join(dir, ".flintway")
 	if err := os.MkdirAll(cfgDir, 0755); err != nil {
 		t.Fatal(err)
 	}

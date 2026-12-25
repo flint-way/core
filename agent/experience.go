@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/log"
-	"github.com/goagent/core/memory"
+	"github.com/flint-way/core/memory"
 )
 
 const (

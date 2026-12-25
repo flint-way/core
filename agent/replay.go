@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/goagent/core/replay"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/replay"
+	"github.com/flint-way/core/tool"
 )
 
 type ReplayOptions = replay.ReplayOptions

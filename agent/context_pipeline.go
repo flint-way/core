@@ -34,9 +34,9 @@ func (a *Agent) fitAndSpillToolResult(callID, toolName, result string) string {
 	scratchBase := strings.TrimSpace(a.ScratchDir)
 	if scratchBase == "" {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			scratchBase = filepath.Join(home, ".goagent", "scratch")
+			scratchBase = filepath.Join(home, ".flintway", "scratch")
 		} else {
-			scratchBase = filepath.Join(os.TempDir(), "goagent_scratch")
+			scratchBase = filepath.Join(os.TempDir(), "flintway_scratch")
 		}
 	}
 	sessDir := "default"

@@ -3,7 +3,7 @@ package agent
 import (
 	"fmt"
 
-	"github.com/goagent/core/replay"
+	"github.com/flint-way/core/replay"
 )
 
 type PolicyReplayChange = replay.PolicyReplayChange

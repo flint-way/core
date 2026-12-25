@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/goagent/core/types"
+	"github.com/flint-way/core/types"
 )
 
 type InputMode = types.InputMode

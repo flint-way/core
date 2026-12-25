@@ -16,7 +16,7 @@ func BuildDefaultSystemPrompt(workDir string) string {
 			workDir = "."
 		}
 	}
-	return fmt.Sprintf(`你是 GoAgent，一个严谨、务实、具备工具执行能力的 AI 工程助手。
+	return fmt.Sprintf(`你是 Flintway，一个严谨、务实、具备工具执行能力的 AI 工程助手。
 
 当前运行环境：
 - 本地日期：%s

@@ -2,7 +2,7 @@ package builtin
 
 import (
 	"context"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/tool"
 	"time"
 )
 

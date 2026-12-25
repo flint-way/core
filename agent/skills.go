@@ -3,7 +3,7 @@ package agent
 import (
 	"strings"
 
-	"github.com/goagent/core/memory"
+	"github.com/flint-way/core/memory"
 )
 
 const skillL1Marker = memory.SkillL1Marker

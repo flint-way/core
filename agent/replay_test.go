@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goagent/core/tool/builtin"
+	"github.com/flint-way/core/tool/builtin"
 )
 
 // textRound 构造一轮“模型直接返回文本”的 SSE 数据（回放测试用）。

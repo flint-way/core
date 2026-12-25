@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/goagent/core/tool"
+	"github.com/flint-way/core/tool"
 	"io"
 	"net/http"
 	"net/url"
@@ -45,7 +45,7 @@ func (h *HttpClient) Execute(ctx context.Context, argument string) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("创建请求失败: %w", err)
 	}
-	req.Header.Set("User-Agent", "GoAgent/1.0 (+https://github.com/goagent)")
+	req.Header.Set("User-Agent", "Flintway/1.0 (+https://github.com/flint-way/flintway)")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -190,7 +190,7 @@ func (h *HttpRequest) Execute(ctx context.Context, argument string) (string, err
 	if err != nil {
 		return "", fmt.Errorf("创建请求失败: %w", err)
 	}
-	req.Header.Set("User-Agent", "GoAgent/1.0 (+https://github.com/goagent)")
+	req.Header.Set("User-Agent", "Flintway/1.0 (+https://github.com/flint-way/flintway)")
 	for k, v := range args.Headers {
 		if strings.TrimSpace(k) != "" {
 			req.Header.Set(k, v)
