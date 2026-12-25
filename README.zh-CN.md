@@ -217,6 +217,7 @@ go test ./... -count=1
 - [x] Dry-Run 预演暂存 + `.flintway/verify.json` 原子回滚
 - [x] 时间旅行检查点、反事实 `DiffReplays` 与 DAG 多智能体流水线
 - [x] 基座纯化完成（移除 `core/tool/builtin`；新增统一多模态 `Attachment`、可插拔 `VectorStore` 与 `core/scheduler`）
+- [x] 主人模式立即抢占原语（`SetMasterMode`、`Preempt`、`SubmitInput`、`EventPreempt` 与写安全隔离）
 - [ ] `agent/observability` 对接 OpenTelemetry OTLP 导出桥
 
 ## 参与贡献

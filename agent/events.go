@@ -27,7 +27,17 @@ const (
 	EventLesson        = events.EventLesson
 	EventTodo          = events.EventTodo
 	EventSchedule      = events.EventSchedule
+	EventPreempt       = events.EventPreempt
 )
+
+// PreemptEventData 携带主人模式/立即抢占打断事件的负载。
+type PreemptEventData struct {
+	RunID             string `json:"run_id,omitempty"`
+	Step              int    `json:"step"`
+	NewMessage        string `json:"new_message"`
+	DiscardedPartial  bool   `json:"discarded_partial"`
+	ClearedQueueCount int    `json:"cleared_queue_count,omitempty"`
+}
 
 // DryRunEventData 携带预演沙箱生命周期事件：暂存、提交、验证、回滚。
 type DryRunEventData struct {

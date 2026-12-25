@@ -68,6 +68,7 @@ const (
 	InputModeSteer    InputMode = "steer"
 	InputModeInject   InputMode = "inject"
 	InputModeFollowUp InputMode = "followup"
+	InputModePreempt  InputMode = "preempt"
 )
 
 // RunPhase 表示 Agent 当前的运行时阶段。
@@ -79,6 +80,7 @@ const (
 	RunPhaseTooling        RunPhase = "tooling"
 	RunPhaseWaitingConfirm RunPhase = "waiting_confirm"
 	RunPhaseSteering       RunPhase = "steering"
+	RunPhasePreempting     RunPhase = "preempting"
 	RunPhaseInterrupting   RunPhase = "interrupting"
 )
 
@@ -106,6 +108,7 @@ type RunStatus struct {
 	MaxStep             int       `json:"max_step"`
 	ActiveTools         []string  `json:"active_tools,omitempty"`
 	QueueLen            int       `json:"queue_len"`
+	MasterMode          bool      `json:"master_mode,omitempty"`
 	StartedAt           time.Time `json:"started_at,omitempty"`
 	LastInterruptReason string    `json:"last_interrupt_reason,omitempty"`
 }

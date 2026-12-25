@@ -53,27 +53,43 @@ func (a *Agent) SetRiskyTools(names []string) {
 
 // executeTools 并发执行一轮 tool_calls，返回与调用顺序一致的 tool 结果消息。
 func (a *Agent) executeTools(ctx context.Context, calls []ToolCall) []Message {
+	return a.executeToolsWithRunCtx(ctx, ctx, calls)
+}
+
+func (a *Agent) executeToolsWithRunCtx(runCtx, stepCtx context.Context, calls []ToolCall) []Message {
 	results := make([]Message, len(calls))
 	if len(calls) == 0 {
 		return results
 	}
 	// 单轮整体超时：避免某个工具卡死拖住整轮。
-	ctx, cancel := context.WithTimeout(ctx, toolTimeout)
+	stepCtx, cancel := context.WithTimeout(stepCtx, toolTimeout)
 	defer cancel()
+	runCtx, runCancel := context.WithTimeout(runCtx, toolTimeout)
+	defer runCancel()
 	var wg sync.WaitGroup
 	for idx, call := range calls {
 		wg.Add(1)
 		go func(idx int, c ToolCall) {
 			defer wg.Done()
-			results[idx] = a.executeOne(ctx, idx, c)
+			results[idx] = a.executeOne(runCtx, stepCtx, idx, c)
 		}(idx, call)
 	}
 	wg.Wait()
 	return results
 }
 
+func isMutatingTool(t tool.Tool, name string) bool {
+	if policy.IsFSWriteTool(name) {
+		return true
+	}
+	if meta, ok := tool.GetMetadata(t); ok && meta.MutatesFS {
+		return true
+	}
+	return false
+}
+
 // executeOne 处理单个 tool_call：查表 → 风险判定 → 人工确认 → 带 ctx 执行 → 指标与事件回调。
-func (a *Agent) executeOne(ctx context.Context, _ int, c ToolCall) Message {
+func (a *Agent) executeOne(runCtx, ctx context.Context, _ int, c ToolCall) Message {
 	name := c.Function.Name
 	args := c.Function.Arguments
 
@@ -319,10 +335,14 @@ func (a *Agent) executeOne(ctx context.Context, _ int, c ToolCall) Message {
 			}
 		}
 
-		execCtx := ctx
+		baseCtx := ctx
+		if isMutatingTool(t, name) && runCtx != nil {
+			baseCtx = runCtx
+		}
+		execCtx := baseCtx
 		var perCancel context.CancelFunc
 		if !isSubAgent && !isInteractiveTool {
-			execCtx, perCancel = context.WithTimeout(ctx, singleTimeout)
+			execCtx, perCancel = context.WithTimeout(baseCtx, singleTimeout)
 		}
 		result, execErr, panicked = safeExecuteTool(t, execCtx, args)
 		if perCancel != nil {

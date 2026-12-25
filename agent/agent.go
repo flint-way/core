@@ -169,8 +169,11 @@ type Agent struct {
 	queueSeq     atomic.Int64
 
 	// 运行态与中断/插话控制句柄（使用独立锁，绝不阻塞在 runMu 上）
-	ctrlMu  sync.Mutex
-	runCtrl *runControl
+	ctrlMu          sync.Mutex
+	runCtrl         *runControl
+	masterMode      bool
+	masterPolicySet bool
+	masterPolicy    MasterModePolicy
 
 	// 可选模型与自定义端点列表
 	AvailableModels     []string

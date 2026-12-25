@@ -38,5 +38,6 @@
 - **P1（已完成核心原语）**：
   - [x] `memory.VectorStore` 可插拔向量存储接口 + `AddDocument` / `RemoveSource` 增量 RAG 索引。
   - [x] 新增 `core/scheduler` 纯 Go 轻量 Cron/间隔调度原语与 `EventSchedule` 事件。
+  - [x] 新增主人模式立即抢占打断原语（`SetMasterMode`、`Preempt`、`SubmitInput`、`EventPreempt`，支持半截回复丢弃、过期队列清理与写操作原子保护）。
 - **P2（规划中）**：
   - [ ] 为 `agent/observability` 增加 OpenTelemetry OTLP 导出桥。

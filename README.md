@@ -217,6 +217,7 @@ go test ./... -count=1
 - [x] Dry-Run staging + `.flintway/verify.json` atomic rollback
 - [x] Time-Travel checkpoints, counterfactual `DiffReplays`, and DAG multi-agent pipelines
 - [x] Pure kernel purification (`core/tool/builtin` decoupled; unified multimodal `Attachment`, pluggable `VectorStore`, and `core/scheduler`)
+- [x] Master Mode immediate barge-in (`SetMasterMode`, `Preempt`, `SubmitInput`, `EventPreempt`, write-safe cancellation)
 - [ ] OpenTelemetry OTLP exporter bridge for `agent/observability`
 
 ## Contributing

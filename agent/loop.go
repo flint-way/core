@@ -266,11 +266,28 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 			return "", fmt.Errorf("会话 token 预算已用尽（预算 %d，已用 %d，思考快照已保存为检查点 %s，可调大 TOKEN_BUDGET 后 /ckpt restore 续跑），请调大 TOKEN_BUDGET 或精简上下文", a.TokenBudget, a.tokensUsed, snap.ID)
 		}
 
-		// 若步前已有 steer 或 inject 消息，先注入上下文再发起推理
-		if a.consumeSteerPending() {
+		// 若步前已有 preempt、steer 或 inject 消息，先注入上下文再发起推理
+		if preempted, cleared := a.consumePreemptPending(); preempted {
+			queued := a.drainQueuedByModes(InputModePreempt, InputModeSteer, InputModeInject)
+			for _, q := range queued {
+				injectOne(q)
+			}
+			newMsg := ""
+			if len(queued) > 0 {
+				newMsg = queued[0].Message
+			}
+			a.emitEvent(EventPreempt, PreemptEventData{
+				RunID:             a.GetRunStatus().RunID,
+				Step:              i + 1,
+				NewMessage:        newMsg,
+				DiscardedPartial:  false,
+				ClearedQueueCount: cleared,
+			})
+			extendBudget(len(queued))
+		} else if a.consumeSteerPending() {
 			n := injectByModes(InputModeSteer, InputModeInject)
 			extendBudget(n)
-		} else if n := injectByModes(InputModeSteer, InputModeInject); n > 0 {
+		} else if n := injectByModes(InputModePreempt, InputModeSteer, InputModeInject); n > 0 {
 			extendBudget(n)
 		}
 
@@ -327,6 +344,52 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 		})
 
 		if err != nil {
+			// 0. 主人模式/立即抢占（Preempt）：取消当前流、按策略丢弃半截回复并立即转向新指示重答
+			if preempted, cleared := a.consumePreemptPending(); preempted && runCtx.Err() == nil {
+				policy := a.GetMasterModePolicy()
+				if policy.DiscardPartial {
+					full.Reset()
+				} else if reply != nil && (strings.TrimSpace(reply.Message) != "" || strings.TrimSpace(reply.Reasoning) != "") {
+					partial := *reply
+					partial.ToolCalls = nil
+					if strings.TrimSpace(partial.Message) != "" {
+						partial.Message += "\n[已打断]"
+					}
+					a.Messages = append(a.Messages, partial)
+					_ = a.saveMessages()
+				}
+				queued := a.drainQueuedByModes(InputModePreempt, InputModeSteer, InputModeInject)
+				for _, q := range queued {
+					injectOne(q)
+				}
+				newMsg := ""
+				if len(queued) > 0 {
+					newMsg = queued[0].Message
+				}
+				a.emitEvent(EventPreempt, PreemptEventData{
+					RunID:             a.GetRunStatus().RunID,
+					Step:              i + 1,
+					NewMessage:        newMsg,
+					DiscardedPartial:  policy.DiscardPartial,
+					ClearedQueueCount: cleared,
+				})
+				if len(queued) == 0 {
+					extendBudget(1)
+				} else {
+					extendBudget(len(queued))
+				}
+				repeatCount = 0
+				lastFP = ""
+				recentFPs = nil
+				consecutiveErrRounds = 0
+				doomStrikes = 0
+				if !policy.DiscardPartial && stepStreamed && onChunk != nil {
+					onChunk("\n\n")
+					full.WriteString("\n\n")
+				}
+				continue
+			}
+
 			// 1. 实时插话（Steer）触发的软打断：保留已有部分文本并立即转向处理新指示
 			if a.consumeSteerPending() && runCtx.Err() == nil {
 				if reply != nil && (strings.TrimSpace(reply.Message) != "" || strings.TrimSpace(reply.Reasoning) != "") {
@@ -377,7 +440,37 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 		if len(reply.ToolCalls) == 0 {
 			repeatCount = 0
 			lastFP = ""
-			if n := injectByModes(InputModeSteer, InputModeInject); n > 0 {
+			if preempted, cleared := a.consumePreemptPending(); preempted && runCtx.Err() == nil {
+				policy := a.GetMasterModePolicy()
+				if policy.DiscardPartial {
+					if len(a.Messages) > 0 && a.Messages[len(a.Messages)-1].Role == "assistant" {
+						a.Messages = a.Messages[:len(a.Messages)-1]
+						_ = a.saveMessages()
+					}
+					full.Reset()
+				}
+				queued := a.drainQueuedByModes(InputModePreempt, InputModeSteer, InputModeInject)
+				for _, q := range queued {
+					injectOne(q)
+				}
+				newMsg := ""
+				if len(queued) > 0 {
+					newMsg = queued[0].Message
+				}
+				a.emitEvent(EventPreempt, PreemptEventData{
+					RunID:             a.GetRunStatus().RunID,
+					Step:              i + 1,
+					NewMessage:        newMsg,
+					DiscardedPartial:  policy.DiscardPartial,
+					ClearedQueueCount: cleared,
+				})
+				extendBudget(max(1, len(queued)))
+				recentFPs = nil
+				consecutiveErrRounds = 0
+				doomStrikes = 0
+				continue
+			}
+			if n := injectByModes(InputModePreempt, InputModeSteer, InputModeInject); n > 0 {
 				extendBudget(n)
 				if full.Len() > 0 && onChunk != nil {
 					onChunk("\n\n")
@@ -398,6 +491,46 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 				return full.String(), nil
 			}
 			return reply.Message, nil
+		}
+
+		// 工具执行前检查是否刚收到立即抢占或实时插话
+		if preempted, cleared := a.consumePreemptPending(); preempted && runCtx.Err() == nil {
+			policy := a.GetMasterModePolicy()
+			lastIdx := len(a.Messages) - 1
+			if lastIdx >= 0 && a.Messages[lastIdx].Role == "assistant" {
+				if policy.DiscardPartial || strings.TrimSpace(a.Messages[lastIdx].Message) == "" {
+					a.Messages = a.Messages[:lastIdx]
+				} else {
+					a.Messages[lastIdx].ToolCalls = nil
+					a.Messages[lastIdx].Message += "\n[已打断]"
+				}
+				_ = a.saveMessages()
+			}
+			if policy.DiscardPartial {
+				full.Reset()
+			}
+			queued := a.drainQueuedByModes(InputModePreempt, InputModeSteer, InputModeInject)
+			for _, q := range queued {
+				injectOne(q)
+			}
+			newMsg := ""
+			if len(queued) > 0 {
+				newMsg = queued[0].Message
+			}
+			a.emitEvent(EventPreempt, PreemptEventData{
+				RunID:             a.GetRunStatus().RunID,
+				Step:              i + 1,
+				NewMessage:        newMsg,
+				DiscardedPartial:  policy.DiscardPartial,
+				ClearedQueueCount: cleared,
+			})
+			extendBudget(max(1, len(queued)))
+			repeatCount = 0
+			lastFP = ""
+			recentFPs = nil
+			consecutiveErrRounds = 0
+			doomStrikes = 0
+			continue
 		}
 
 		// 工具执行前检查是否刚收到实时插话：若已触发 Steer，避免执行过时工具并剥离未配对的 ToolCalls
@@ -426,9 +559,39 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 		log.Info("大模型决定调用工具", "step", i+1, "count", len(reply.ToolCalls))
 		a.setRunPhase(RunPhaseTooling, i+1, maxSteps, toolNames)
 		toolCtx, finishToolStep := a.beginStep(runCtx)
-		toolResults := a.executeTools(toolCtx, reply.ToolCalls)
+		toolResults := a.executeToolsWithRunCtx(runCtx, toolCtx, reply.ToolCalls)
 		finishToolStep()
 		a.Messages = append(a.Messages, toolResults...)
+
+		if preempted, cleared := a.consumePreemptPending(); preempted && runCtx.Err() == nil {
+			policy := a.GetMasterModePolicy()
+			if policy.DiscardPartial {
+				full.Reset()
+			}
+			queued := a.drainQueuedByModes(InputModePreempt, InputModeSteer, InputModeInject)
+			for _, q := range queued {
+				injectOne(q)
+			}
+			newMsg := ""
+			if len(queued) > 0 {
+				newMsg = queued[0].Message
+			}
+			a.emitEvent(EventPreempt, PreemptEventData{
+				RunID:             a.GetRunStatus().RunID,
+				Step:              i + 1,
+				NewMessage:        newMsg,
+				DiscardedPartial:  policy.DiscardPartial,
+				ClearedQueueCount: cleared,
+			})
+			_ = a.saveMessages()
+			extendBudget(max(1, len(queued)))
+			repeatCount = 0
+			lastFP = ""
+			recentFPs = nil
+			consecutiveErrRounds = 0
+			doomStrikes = 0
+			continue
+		}
 
 		// Doom Loop 检测：连续 3 轮相同指纹、A-B-A-B 交替死循环、或连续 3 轮工具全报错时注入纠偏提示
 		triggeredDoomThisStep := false

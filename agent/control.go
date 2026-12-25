@@ -16,6 +16,7 @@ const (
 	InputModeSteer    = types.InputModeSteer
 	InputModeInject   = types.InputModeInject
 	InputModeFollowUp = types.InputModeFollowUp
+	InputModePreempt  = types.InputModePreempt
 )
 
 type RunPhase = types.RunPhase
@@ -26,8 +27,23 @@ const (
 	RunPhaseTooling        = types.RunPhaseTooling
 	RunPhaseWaitingConfirm = types.RunPhaseWaitingConfirm
 	RunPhaseSteering       = types.RunPhaseSteering
+	RunPhasePreempting     = types.RunPhasePreempting
 	RunPhaseInterrupting   = types.RunPhaseInterrupting
 )
+
+// MasterModePolicy 控制主人模式（立即抢占打断）的上下文与队列策略。
+type MasterModePolicy struct {
+	DiscardPartial  bool
+	ClearStaleQueue bool
+}
+
+// DefaultMasterModePolicy 返回推荐的主人模式默认策略：丢弃半截回复并清理过期旧队列。
+func DefaultMasterModePolicy() MasterModePolicy {
+	return MasterModePolicy{
+		DiscardPartial:  true,
+		ClearStaleQueue: true,
+	}
+}
 
 type QueuedInput = types.QueuedInput
 type EnqueueRequest = types.EnqueueRequest
@@ -47,6 +63,8 @@ type runControl struct {
 	runCancel       context.CancelFunc
 	stepCancel      context.CancelFunc
 	steerPending    bool
+	preemptPending  bool
+	preemptCleared  int
 	interruptReason string
 	phase           RunPhase
 	step            int
@@ -56,7 +74,7 @@ type runControl struct {
 
 func normalizeInputMode(mode InputMode) InputMode {
 	switch mode {
-	case InputModeSteer, InputModeInject, InputModeFollowUp:
+	case InputModeSteer, InputModeInject, InputModeFollowUp, InputModePreempt:
 		return mode
 	default:
 		return InputModeInject
@@ -129,6 +147,87 @@ func (a *Agent) Steer(msg string, atts []Attachment) (QueuedInput, bool) {
 	}
 	steered := a.triggerSteerCancel()
 	return item, steered
+}
+
+// SetMasterMode 开启或关闭「主人模式」，并可选配置抢占策略（默认 DiscardPartial=true, ClearStaleQueue=true）。
+func (a *Agent) SetMasterMode(enabled bool, policy ...MasterModePolicy) {
+	p := DefaultMasterModePolicy()
+	if len(policy) > 0 {
+		p = policy[0]
+	}
+	a.ctrlMu.Lock()
+	a.masterMode = enabled
+	a.masterPolicySet = true
+	a.masterPolicy = p
+	a.ctrlMu.Unlock()
+
+	a.notifyRunState(a.GetRunStatus())
+}
+
+// IsMasterMode 返回当前是否开启了主人模式。
+func (a *Agent) IsMasterMode() bool {
+	a.ctrlMu.Lock()
+	defer a.ctrlMu.Unlock()
+	return a.masterMode
+}
+
+// GetMasterModePolicy 返回当前生效的抢占策略。
+func (a *Agent) GetMasterModePolicy() MasterModePolicy {
+	a.ctrlMu.Lock()
+	defer a.ctrlMu.Unlock()
+	if !a.masterPolicySet {
+		return DefaultMasterModePolicy()
+	}
+	return a.masterPolicy
+}
+
+// Preempt 立即抢占打断当前正在进行的 LLM 输出、审批等待或只读工具，并转向新指令重新回答。
+func (a *Agent) Preempt(msg string, atts []Attachment) (QueuedInput, bool) {
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return QueuedInput{}, false
+	}
+
+	policy := a.GetMasterModePolicy()
+	cleared := 0
+	if policy.ClearStaleQueue {
+		a.queueMu.Lock()
+		if len(a.queuedInputs) > 0 {
+			kept := make([]QueuedInput, 0, len(a.queuedInputs))
+			for _, q := range a.queuedInputs {
+				if normalizeInputMode(q.Mode) == InputModePreempt {
+					kept = append(kept, q)
+				} else {
+					cleared++
+				}
+			}
+			a.queuedInputs = kept
+		}
+		a.queueMu.Unlock()
+	}
+
+	item, _ := a.Enqueue(EnqueueRequest{
+		Message:     trimmed,
+		Attachments: atts,
+		Mode:        InputModePreempt,
+	})
+	if item.ID == "" {
+		return QueuedInput{}, false
+	}
+	preempted := a.triggerPreemptCancel(cleared)
+	return item, preempted
+}
+
+// SubmitInput 统一端侧输入入口：若指定 InputModePreempt 或开启了主人模式且正在运行，则自动触发立即抢占。
+func (a *Agent) SubmitInput(req EnqueueRequest) (QueuedInput, bool) {
+	if req.Mode == InputModePreempt || (a.IsMasterMode() && a.IsRunning()) {
+		return a.Preempt(req.Message, req.Attachments)
+	}
+	if req.Mode == InputModeSteer {
+		return a.Steer(req.Message, req.Attachments)
+	}
+	item, _ := a.Enqueue(req)
+	return item, false
 }
 
 // ListQueuedInputs 返回当前排队消息快照（不阻塞在 runMu 上）。
@@ -354,8 +453,9 @@ func (a *Agent) GetRunStatus() RunStatus {
 	defer a.ctrlMu.Unlock()
 	if a.runCtrl == nil {
 		return RunStatus{
-			Phase:    RunPhaseIdle,
-			QueueLen: qLen,
+			Phase:      RunPhaseIdle,
+			QueueLen:   qLen,
+			MasterMode: a.masterMode,
 		}
 	}
 	toolsCopy := append([]string(nil), a.runCtrl.activeTools...)
@@ -366,6 +466,7 @@ func (a *Agent) GetRunStatus() RunStatus {
 		MaxStep:             a.runCtrl.maxStep,
 		ActiveTools:         toolsCopy,
 		QueueLen:            qLen,
+		MasterMode:          a.masterMode,
 		StartedAt:           a.runCtrl.startedAt,
 		LastInterruptReason: a.runCtrl.interruptReason,
 	}
@@ -408,7 +509,7 @@ func (a *Agent) beginStep(runCtx context.Context) (context.Context, func()) {
 	a.ctrlMu.Lock()
 	if a.runCtrl != nil {
 		a.runCtrl.stepCancel = stepCancel
-		shouldCancel = a.runCtrl.steerPending
+		shouldCancel = a.runCtrl.steerPending || a.runCtrl.preemptPending
 	}
 	a.ctrlMu.Unlock()
 	if shouldCancel {
@@ -453,6 +554,38 @@ func (a *Agent) consumeSteerPending() bool {
 	}
 	a.runCtrl.steerPending = false
 	return true
+}
+
+func (a *Agent) triggerPreemptCancel(cleared int) bool {
+	a.ctrlMu.Lock()
+	if a.runCtrl == nil {
+		a.ctrlMu.Unlock()
+		return false
+	}
+	a.runCtrl.preemptPending = true
+	a.runCtrl.preemptCleared += cleared
+	a.runCtrl.phase = RunPhasePreempting
+	cancel := a.runCtrl.stepCancel
+	a.ctrlMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	a.RecordTrace(TraceEvent{Type: "preempt_received"})
+	a.notifyRunState(a.GetRunStatus())
+	return true
+}
+
+func (a *Agent) consumePreemptPending() (bool, int) {
+	a.ctrlMu.Lock()
+	defer a.ctrlMu.Unlock()
+	if a.runCtrl == nil || !a.runCtrl.preemptPending {
+		return false, 0
+	}
+	a.runCtrl.preemptPending = false
+	cleared := a.runCtrl.preemptCleared
+	a.runCtrl.preemptCleared = 0
+	return true, cleared
 }
 
 func (a *Agent) setRunPhase(phase RunPhase, step, maxStep int, activeTools []string) {
