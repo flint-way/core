@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="flint-ul" x1="12" y1="8" x2="29" y2="31" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f4f4f5" />
+      <stop offset="100%" stop-color="#a1a1aa" />
+    </linearGradient>
+    <linearGradient id="flint-ll" x1="11" y1="24" x2="31" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a1a1aa" />
+      <stop offset="100%" stop-color="#52525b" />
+    </linearGradient>
+    <linearGradient id="flint-lr" x1="29" y1="30" x2="46" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3f3f46" />
+      <stop offset="100%" stop-color="#18181b" />
+    </linearGradient>
+    <linearGradient id="flint-ur" x1="28" y1="6" x2="42" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#71717a" />
+      <stop offset="100%" stop-color="#27272a" />
+    </linearGradient>
+    <linearGradient id="flint-spark" x1="41" y1="12" x2="57" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde68a" />
+      <stop offset="50%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#ea580c" />
+    </linearGradient>
+  </defs>
+
+  <!-- Faceted flint shard -->
+  <polygon points="28,6 11,23 29,31" fill="url(#flint-ul)" />
+  <polygon points="11,23 17,52 31,58 29,31" fill="url(#flint-ll)" />
+  <polygon points="29,31 31,58 46,46 44,33 37,29" fill="url(#flint-lr)" />
+  <polygon points="28,6 29,31 37,29 44,21" fill="url(#flint-ur)" />
+
+  <!-- Subtle edge & ridge definition for both dark and light backgrounds -->
+  <polygon
+    points="28,6 44,21 37,29 44,33 46,46 31,58 17,52 11,23"
+    stroke="#71717a"
+    stroke-opacity="0.55"
+    stroke-width="1.2"
+    stroke-linejoin="round"
+  />
+  <polyline
+    points="28,6 29,31 31,58"
+    stroke="#e4e4e7"
+    stroke-opacity="0.35"
+    stroke-width="0.9"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Warm amber ember spark -->
+  <polygon
+    points="49,10 51.3,17.7 59,20 51.3,22.3 49,30 46.7,22.3 39,20 46.7,17.7"
+    fill="url(#flint-spark)"
+  />
+</svg>
