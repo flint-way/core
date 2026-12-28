@@ -23,12 +23,23 @@ type Session struct {
 	Summary   string          `json:"summary,omitempty"` // 压缩摘要
 }
 
-// MemoryStore 会话持久化存储（JSON 文件）
+// MemoryStore 会话持久化存储（支持 JSON 文件与纯内存模式）
 type MemoryStore struct {
 	Dir      string // 存储目录
+	inMemory bool
+	OnSave   func(*Session)
+	OnDelete func(string)
 	sessions map[string]*Session
 	mu       sync.RWMutex
 	seq      atomic.Uint64 // 同进程内单调递增，配合时间戳与随机后缀保证 ID 唯一
+}
+
+// NewInMemoryMemoryStore 创建一个纯内存会话存储（零磁盘 IO，适用于 Wasm/无文件系统环境）。
+func NewInMemoryMemoryStore() *MemoryStore {
+	return &MemoryStore{
+		inMemory: true,
+		sessions: make(map[string]*Session),
+	}
 }
 
 func NewMemoryStore(dir string) (*MemoryStore, error) {
@@ -77,13 +88,26 @@ func (m *MemoryStore) loadAll() error {
 	return nil
 }
 
+// LoadSession 从外部持久化（如浏览器 IndexedDB）恢复会话到内存，不触发磁盘写入或 OnSave 回调。
+func (m *MemoryStore) LoadSession(s *Session) {
+	if s == nil || !isSafeSessionID(s.ID) {
+		return
+	}
+	cp := cloneSession(s)
+	if cp.Messages == nil {
+		cp.Messages = []types.Message{}
+	}
+	m.mu.Lock()
+	m.sessions[cp.ID] = cp
+	m.mu.Unlock()
+}
+
 // Create 创建新会话
 // Create 新建会话。ID 由纳秒时间戳 + 单调递增序号 + 随机后缀组成：
 // Windows 时钟粒度约 0.5ms～15ms，连续两次 Create 在同一 tick 内会拿到相同
 // UnixNano，仅靠时间戳会互相覆盖；单调序号保证同进程内唯一，随机后缀保证跨进程唯一。
 func (m *MemoryStore) Create(title string) *Session {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 
 	id := fmt.Sprintf("session_%d_%d_%04x", time.Now().UnixNano(), m.seq.Add(1), rand.Uint32()&0xffff)
 	now := time.Now()
@@ -95,7 +119,17 @@ func (m *MemoryStore) Create(title string) *Session {
 		Messages:  []types.Message{},
 	}
 	m.sessions[id] = s
-	m.save(s)
+	err := m.save(s)
+	onSave := m.OnSave
+	var cloned *Session
+	if err == nil && onSave != nil {
+		cloned = cloneSession(s)
+	}
+	m.mu.Unlock()
+
+	if onSave != nil && cloned != nil {
+		onSave(cloned)
+	}
 	return s
 }
 
@@ -105,10 +139,20 @@ func (m *MemoryStore) Save(s *Session) error {
 		return fmt.Errorf("无效会话 ID")
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	s.UpdatedAt = time.Now()
 	m.sessions[s.ID] = s
-	return m.save(s)
+	err := m.save(s)
+	onSave := m.OnSave
+	var cloned *Session
+	if err == nil && onSave != nil {
+		cloned = cloneSession(s)
+	}
+	m.mu.Unlock()
+
+	if err == nil && onSave != nil && cloned != nil {
+		onSave(cloned)
+	}
+	return err
 }
 
 func isSafeSessionID(id string) bool {
@@ -127,6 +171,9 @@ func isSafeSessionID(id string) bool {
 func (m *MemoryStore) save(s *Session) error {
 	if s == nil || !isSafeSessionID(s.ID) {
 		return fmt.Errorf("无效会话 ID")
+	}
+	if m.inMemory {
+		return nil
 	}
 	path := filepath.Join(m.Dir, s.ID+".json")
 	data, err := json.MarshalIndent(s, "", "  ")
@@ -169,47 +216,149 @@ func (m *MemoryStore) Delete(id string) error {
 		return fmt.Errorf("无效会话 ID: %q", id)
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	delete(m.sessions, id)
-	path := filepath.Join(m.Dir, id+".json")
-	return os.Remove(path)
+	var err error
+	if !m.inMemory {
+		path := filepath.Join(m.Dir, id+".json")
+		err = os.Remove(path)
+	}
+	onDelete := m.OnDelete
+	m.mu.Unlock()
+
+	if err == nil && onDelete != nil {
+		onDelete(id)
+	}
+	return err
 }
 
 // AppendMessage 追加消息并自动保存
 func (m *MemoryStore) AppendMessage(sessionID string, msg types.Message) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	s, ok := m.sessions[sessionID]
 	if !ok {
+		m.mu.Unlock()
 		return fmt.Errorf("会话不存在: %s", sessionID)
 	}
 	s.Messages = append(s.Messages, msg)
 	s.UpdatedAt = time.Now()
-	return m.save(s)
+	err := m.save(s)
+	onSave := m.OnSave
+	var cloned *Session
+	if err == nil && onSave != nil {
+		cloned = cloneSession(s)
+	}
+	m.mu.Unlock()
+
+	if err == nil && onSave != nil && cloned != nil {
+		onSave(cloned)
+	}
+	return err
 }
 
 // ReplaceMessages 替换整个消息历史（用于修剪/摘要后）
 func (m *MemoryStore) ReplaceMessages(sessionID string, messages []types.Message) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	s, ok := m.sessions[sessionID]
 	if !ok {
+		m.mu.Unlock()
 		return fmt.Errorf("会话不存在: %s", sessionID)
 	}
 	s.Messages = messages
 	s.UpdatedAt = time.Now()
-	return m.save(s)
+	err := m.save(s)
+	onSave := m.OnSave
+	var cloned *Session
+	if err == nil && onSave != nil {
+		cloned = cloneSession(s)
+	}
+	m.mu.Unlock()
+
+	if err == nil && onSave != nil && cloned != nil {
+		onSave(cloned)
+	}
+	return err
 }
 
 // SetSummary 设置会话摘要
 func (m *MemoryStore) SetSummary(sessionID, summary string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	s, ok := m.sessions[sessionID]
 	if !ok {
+		m.mu.Unlock()
 		return fmt.Errorf("会话不存在: %s", sessionID)
 	}
 	s.Summary = summary
 	s.UpdatedAt = time.Now()
-	return m.save(s)
+	err := m.save(s)
+	onSave := m.OnSave
+	var cloned *Session
+	if err == nil && onSave != nil {
+		cloned = cloneSession(s)
+	}
+	m.mu.Unlock()
+
+	if err == nil && onSave != nil && cloned != nil {
+		onSave(cloned)
+	}
+	return err
+}
+
+// UpdateTitle 更新会话标题并保留原有的 UpdatedAt 时间戳。
+func (m *MemoryStore) UpdateTitle(sessionID, title string) error {
+	m.mu.Lock()
+	s, ok := m.sessions[sessionID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("会话不存在: %s", sessionID)
+	}
+	s.Title = title
+	err := m.save(s)
+	onSave := m.OnSave
+	var cloned *Session
+	if err == nil && onSave != nil {
+		cloned = cloneSession(s)
+	}
+	m.mu.Unlock()
+
+	if err == nil && onSave != nil && cloned != nil {
+		onSave(cloned)
+	}
+	return err
+}
+
+func cloneSession(s *Session) *Session {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if s.Messages != nil {
+		cp.Messages = make([]types.Message, len(s.Messages))
+		for i, msg := range s.Messages {
+			cp.Messages[i] = cloneSessionMessage(msg)
+		}
+	}
+	return &cp
+}
+
+func cloneSessionMessage(msg types.Message) types.Message {
+	if len(msg.Attachments) > 0 {
+		atts := make([]types.Attachment, len(msg.Attachments))
+		for i, att := range msg.Attachments {
+			atts[i] = att
+			if len(att.Metadata) > 0 {
+				meta := make(map[string]string, len(att.Metadata))
+				for k, v := range att.Metadata {
+					meta[k] = v
+				}
+				atts[i].Metadata = meta
+			}
+		}
+		msg.Attachments = atts
+	}
+	if len(msg.ToolCalls) > 0 {
+		tcs := make([]types.ToolCall, len(msg.ToolCalls))
+		copy(tcs, msg.ToolCalls)
+		msg.ToolCalls = tcs
+	}
+	return msg
 }

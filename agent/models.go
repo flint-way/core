@@ -511,6 +511,106 @@ func (a *Agent) EnableModelStore(path string) error {
 	return nil
 }
 
+// ExportModelStoreData 返回模型列表、当前选中模型、自定义端点与分组的线程安全快照（保留 APIKey 供本地持久化）。
+func (a *Agent) ExportModelStoreData() ModelStoreData {
+	a.runMu.Lock()
+	defer a.runMu.Unlock()
+	return a.buildModelStoreDataLocked()
+}
+
+// ImportModelStoreData 从内存快照恢复可用模型、自定义端点、模型分组与当前模型，
+// 并应用当前选中模型端点，同时保持 modelStorePath 为空、不触发任何磁盘读取或写入。
+func (a *Agent) ImportModelStoreData(data ModelStoreData) error {
+	a.runMu.Lock()
+	defer a.runMu.Unlock()
+
+	endpoints := make(map[string]ModelEndpoint)
+	groups := make([]ModelGroup, 0, len(data.Groups))
+	for _, g := range data.Groups {
+		id := strings.TrimSpace(g.ID)
+		name := strings.TrimSpace(g.Name)
+		if id == "" || name == "" {
+			continue
+		}
+		baseURL := strings.TrimRight(strings.TrimSpace(g.BaseURL), "/")
+		apiKey := strings.TrimSpace(g.APIKey)
+		seenModels := make(map[string]bool)
+		models := make([]string, 0, len(g.Models))
+		for _, m := range g.Models {
+			m = strings.TrimSpace(m)
+			if m != "" && !seenModels[m] {
+				seenModels[m] = true
+				models = append(models, m)
+				endpoints[m] = ModelEndpoint{
+					Model:     m,
+					BaseURL:   baseURL,
+					APIKey:    apiKey,
+					HasAPIKey: apiKey != "",
+					Custom:    true,
+				}
+			}
+		}
+		groups = append(groups, ModelGroup{
+			ID:        id,
+			Name:      name,
+			BaseURL:   baseURL,
+			APIKey:    apiKey,
+			HasAPIKey: apiKey != "",
+			Models:    models,
+		})
+	}
+
+	for _, ep := range data.Endpoints {
+		m := strings.TrimSpace(ep.Model)
+		if m == "" {
+			continue
+		}
+		baseURL := strings.TrimRight(strings.TrimSpace(ep.BaseURL), "/")
+		apiKey := strings.TrimSpace(ep.APIKey)
+		endpoints[m] = ModelEndpoint{
+			Model:     m,
+			BaseURL:   baseURL,
+			APIKey:    apiKey,
+			HasAPIKey: apiKey != "",
+			Custom:    true,
+		}
+	}
+
+	a.modelEndpoints = endpoints
+	a.modelGroups = groups
+
+	seen := make(map[string]bool)
+	merged := make([]string, 0, len(data.Models)+len(a.AvailableModels))
+	addModel := func(m string) {
+		m = strings.TrimSpace(m)
+		if m != "" && !seen[m] {
+			seen[m] = true
+			merged = append(merged, m)
+		}
+	}
+	for _, m := range data.Models {
+		addModel(m)
+	}
+	for _, g := range groups {
+		for _, m := range g.Models {
+			addModel(m)
+		}
+	}
+	for _, m := range a.AvailableModels {
+		addModel(m)
+	}
+	a.AvailableModels = merged
+
+	if cur := strings.TrimSpace(data.Current); cur != "" {
+		a.Model = cur
+		if !seen[cur] {
+			a.AvailableModels = append([]string{cur}, a.AvailableModels...)
+		}
+	}
+	a.applyModelEndpointLocked(a.Model)
+	return nil
+}
+
 // SaveModels 将当前模型列表、选中模型及自定义端点显式持久化到磁盘。
 func (a *Agent) SaveModels() error {
 	a.runMu.Lock()
@@ -526,10 +626,7 @@ func (a *Agent) SaveModels() error {
 	return writeModelStoreFile(storePath, storeBytes)
 }
 
-func (a *Agent) snapshotModelStoreLocked() (string, []byte, error) {
-	if a.modelStorePath == "" {
-		return "", nil, nil
-	}
+func (a *Agent) buildModelStoreDataLocked() ModelStoreData {
 	eps := make([]ModelEndpoint, 0, len(a.modelEndpoints))
 	for _, ep := range a.modelEndpoints {
 		if !ep.Custom {
@@ -564,12 +661,19 @@ func (a *Agent) snapshotModelStoreLocked() (string, []byte, error) {
 		})
 	}
 
-	payload := ModelStoreData{
+	return ModelStoreData{
 		Current:   a.Model,
 		Models:    modelsCopy,
 		Endpoints: eps,
 		Groups:    groupsCopy,
 	}
+}
+
+func (a *Agent) snapshotModelStoreLocked() (string, []byte, error) {
+	if a.modelStorePath == "" {
+		return "", nil, nil
+	}
+	payload := a.buildModelStoreDataLocked()
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return "", nil, fmt.Errorf("序列化模型配置失败: %w", err)
