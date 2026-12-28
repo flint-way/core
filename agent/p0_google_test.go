@@ -202,7 +202,7 @@ func TestRunTraceLifecycleEventsAndReadBack(t *testing.T) {
 	a.TraceDir = t.TempDir()
 	llm.rounds = []string{
 		toolRound(ToolCall{ID: "c1", Function: Function{Name: "list_dir", Arguments: `{"token":"sk-supersecretvalue123456"}`}}),
-		`data: {"choices":[{"index":0,"delta":{"content":"完成"}}]}`,
+		`data: {"choices":[{"index":0,"delta":{"content":"完成"}}]}` + "\n\ndata: [DONE]\n\n",
 	}
 
 	out, err := a.Run(context.Background(), "列出目录")

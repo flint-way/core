@@ -22,6 +22,12 @@ func TestOpenAIStreamSchemaAndEmbed(t *testing.T) {
 		case "/chat/completions":
 			raw, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(raw, &captured)
+			if captured["stream"] != true {
+				// Complete 走非流式 Generate，返回完整 JSON（与真实 API 一致）。
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"hello world","reasoning_content":"step1 ","tool_calls":[{"id":"c1","type":"function","function":{"name":"echo","arguments":"{\"x\":1}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"prompt_tokens_details":{"cached_tokens":4}}}`)
+				return
+			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprintln(w, `data: {"choices":[{"delta":{"reasoning_content":"step1 "}}]}`)
 			fmt.Fprintln(w)
@@ -84,16 +90,18 @@ func TestAnthropicStreamThinkingSigAndCache(t *testing.T) {
 		_ = json.Unmarshal(raw, &captured)
 
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"usage\":{\"input_tokens\":20,\"cache_read_input_tokens\":12,\"cache_creation_input_tokens\":8}}}\n\n")
-		fmt.Fprint(w, "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"thinking\"}}\n\n")
-		fmt.Fprint(w, "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"ponder\"}}\n\n")
-		fmt.Fprint(w, "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_abc\"}}\n\n")
-		fmt.Fprint(w, "event: content_block_start\ndata: {\"index\":1,\"content_block\":{\"type\":\"text\"}}\n\n")
-		fmt.Fprint(w, "event: content_block_delta\ndata: {\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"done\"}}\n\n")
-		fmt.Fprint(w, "event: content_block_start\ndata: {\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"read\"}}\n\n")
-		fmt.Fprint(w, "event: content_block_delta\ndata: {\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"p\\\":\\\"a\\\"}\"}}\n\n")
-		fmt.Fprint(w, "event: message_delta\ndata: {\"usage\":{\"output_tokens\":9}}\n\n")
-		fmt.Fprint(w, "event: message_stop\ndata: {}\n\n")
+		// 每帧 data 内带 type 字段，与真实 Anthropic API 一致
+		//（SDK 按 data.type 判别事件，旧直连实现按 SSE event 名判别）。
+		fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":20,\"cache_read_input_tokens\":12,\"cache_creation_input_tokens\":8}}}\n\n")
+		fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\"}}\n\n")
+		fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"ponder\"}}\n\n")
+		fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_abc\"}}\n\n")
+		fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\"}}\n\n")
+		fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"done\"}}\n\n")
+		fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"read\"}}\n\n")
+		fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"p\\\":\\\"a\\\"}\"}}\n\n")
+		fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":9}}\n\n")
+		fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 	}))
 	defer srv.Close()
 
@@ -138,7 +146,9 @@ func TestGeminiStreamAndEmbed(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"hmm\",\"thoughtSignature\":\"gsig\"},{\"text\":\"ans\"},{\"functionCall\":{\"name\":\"lookup\",\"args\":{\"q\":\"go\"}}}]}}],\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":3,\"totalTokenCount\":10,\"cachedContentTokenCount\":2}}\n\n")
+		// thoughtSignature 挂在 functionCall part 上，与真实 Gemini API 一致
+		//（挂 thought part 时 Eino 组件会丢弃该签名）。
+		fmt.Fprint(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"hmm\"},{\"text\":\"ans\"},{\"functionCall\":{\"name\":\"lookup\",\"args\":{\"q\":\"go\"}},\"thoughtSignature\":\"gsig\"}]}}],\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":3,\"totalTokenCount\":10,\"cachedContentTokenCount\":2}}\n\n")
 	}))
 	defer srv.Close()
 
@@ -203,7 +213,9 @@ func TestRegistryResolveAndAPIError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err = NewAnthropic(AnthropicConfig{BaseURL: srv.URL}).Complete(context.Background(), &Request{Model: "claude"})
+	// 带一条 user 消息：Eino 组件在发请求前校验 input 非空，
+	// 空请求到不了 mock 的 429（旧直连实现会把空 messages 发出去）。
+	_, err = NewAnthropic(AnthropicConfig{BaseURL: srv.URL}).Complete(context.Background(), &Request{Model: "claude", Messages: []types.Message{{Role: "user", Message: "hi"}}})
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || !apiErr.Retryable || !apiErr.Failover || apiErr.StatusCode != 429 {
 		t.Fatalf("expected retryable/failover APIError, got %v", err)

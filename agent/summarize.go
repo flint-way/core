@@ -1,15 +1,13 @@
 package agent
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 
 	"github.com/charmbracelet/log"
+	"github.com/flint-way/core/provider"
+	"github.com/flint-way/core/types"
 )
 
 const (
@@ -228,59 +226,25 @@ func (s *Summarizer) callSummarizeOnce(ctx context.Context, prevSummary, history
 		}
 	}
 
-	reqBody := CatRequest{
+	// 摘要请求经 provider 层（Eino eino-ext 组件）发出，不再手写 HTTP。
+	prov := provider.NewOpenAI(provider.OpenAIConfig{
+		BaseURL:    openAIProviderBaseURL(targetBaseURL),
+		APIKey:     targetAPIKey,
+		HTTPClient: s.Agent.httpClient(),
+	})
+	resp, err := prov.Complete(ctx, &provider.Request{
 		Model: targetModel,
-		Messages: []interface{}{
-			map[string]interface{}{
-				"role":    "system",
-				"content": "你是一个对话摘要助手，负责将长对话压缩为简洁的摘要。",
-			},
-			map[string]interface{}{
-				"role":    "user",
-				"content": summaryPrompt,
-			},
+		SystemBlocks: []provider.SystemBlock{
+			{Text: "你是一个对话摘要助手，负责将长对话压缩为简洁的摘要。"},
 		},
-		Stream: false, // 摘要不需要流式
-	}
-
-	jsonData, err := json.Marshal(reqBody)
+		Messages: []types.Message{
+			{Role: "user", Message: summaryPrompt},
+		},
+	})
 	if err != nil {
-		return "", fmt.Errorf("序列化失败: %w", err)
+		return "", fmt.Errorf("摘要服务错误: %w", err)
 	}
-
-	url := buildOpenAIEndpoint(targetBaseURL, "/v1/chat/completions")
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return "", fmt.Errorf("创建请求失败: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+targetAPIKey)
-
-	client := s.Agent.httpClient()
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("请求失败: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("读取响应失败: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("摘要服务错误 (HTTP %d): %s", resp.StatusCode, formatFriendlyAPIError(resp.StatusCode, string(body)))
-	}
-
-	var catResp CatResponse
-	if err := json.Unmarshal(body, &catResp); err != nil {
-		return "", fmt.Errorf("解析响应失败: %w", err)
-	}
-
-	if len(catResp.Choices) == 0 {
-		return "", fmt.Errorf("响应中没有 choices")
-	}
-
-	return strings.TrimSpace(catResp.Choices[0].Message.Message), nil
+	return strings.TrimSpace(resp.Message.Message), nil
 }
 
 // TrimWithSummary 修剪消息并生成摘要

@@ -27,7 +27,7 @@ func TestV2ProviderCrossVendorFailoverAndRemoteMCP(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		switch req["method"] {
 		case "initialize":
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"serverInfo":{"name":"mock-mcp","version":"1.0"}}}`, req["id"])
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"mock-mcp","version":"1.0"}}}`, req["id"])
 		case "notifications/initialized":
 			w.WriteHeader(http.StatusAccepted)
 		case "tools/list":

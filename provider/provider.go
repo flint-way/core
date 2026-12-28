@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -27,7 +26,7 @@ const (
 	EventDone           EventType = "done"
 )
 
-// Provider 统一抽象大模型厂商原生 HTTP/SSE 驱动。
+// Provider 统一抽象大模型厂商驱动（内部委托 Eino eino-ext 组件）。
 type Provider interface {
 	Name() string
 	Stream(ctx context.Context, req *Request) (Stream, error)
@@ -229,7 +228,7 @@ func CollectStream(st Stream) (*Response, error) {
 	}, nil
 }
 
-// Registry 管理多个原生 Provider 的注册与按模型名路由。
+// Registry 管理多个 Provider 的注册与按模型名路由。
 type Registry struct {
 	mu        sync.RWMutex
 	providers map[string]Provider
@@ -297,42 +296,4 @@ func (r *Registry) Resolve(model string) (Provider, string, error) {
 		return p, trimmed, nil
 	}
 	return nil, "", fmt.Errorf("provider: no registered provider for model %q (expected %q)", model, targetName)
-}
-
-// readSSEEvent 从 SSE 流中读取单个完整的 (eventName, data) 帧；流结束返回 io.EOF。
-func readSSEEvent(scanner *bufio.Scanner) (eventName, data string, err error) {
-	var dataLines []string
-	hasFrame := false
-
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			if hasFrame {
-				return eventName, strings.Join(dataLines, "\n"), nil
-			}
-			continue
-		}
-		if strings.HasPrefix(line, ":") {
-			continue
-		}
-		hasFrame = true
-		if strings.HasPrefix(line, "event:") {
-			eventName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-		} else if strings.HasPrefix(line, "data:") {
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return "", "", err
-	}
-	if hasFrame {
-		return eventName, strings.Join(dataLines, "\n"), nil
-	}
-	return "", "", io.EOF
-}
-
-func newSSEScanner(r io.Reader) *bufio.Scanner {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	return sc
 }

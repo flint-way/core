@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -797,156 +796,26 @@ func (a *Agent) sendMessageOnceForTarget(ctx context.Context, model, baseURL, ap
 			return a.sendMessageViaProvider(ctx, prov, resolvedModel, onChunk, stripImages, disableTools)
 		}
 	}
-	var usage Usage
-	emitted := false
+	// 未注册 Provider 时的默认路径：OpenAI 兼容网关，经 Eino eino-ext 组件驱动
+	// （provider.NewOpenAI 内部委托 Eino），不再手写 HTTP/SSE。
+	prov := provider.NewOpenAI(provider.OpenAIConfig{
+		BaseURL:    openAIProviderBaseURL(baseURL),
+		APIKey:     apiKey,
+		HTTPClient: a.httpClient(),
+	})
+	return a.sendMessageViaProvider(ctx, prov, model, onChunk, stripImages, disableTools)
+}
 
-	var tools []ModelTool
-	toolChoice := ""
-	if !disableTools {
-		tools = a.GetToolDefinitions()
-		if len(tools) > 0 {
-			toolChoice = "auto"
-		}
+// openAIProviderBaseURL 把 Agent.BaseUrl 语义（主机根或含 /v1）归一为
+// provider/Eino 组件语义（含 /v1 前缀），与旧手写路径拼 /v1/chat/completions
+// 的行为一致，避免存量配置的请求路径变化。
+func openAIProviderBaseURL(baseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" || strings.HasSuffix(strings.ToLower(base), "/v1") ||
+		strings.HasSuffix(strings.ToLower(base), "/chat/completions") {
+		return base
 	}
-
-	requestData := CatRequest{
-		Model:         model,
-		Messages:      a.buildOpenAIMessages(stripImages),
-		Tools:         tools,
-		ToolChoice:    toolChoice,
-		Stream:        true,
-		StreamOptions: &StreamOptions{IncludeUsage: true},
-	}
-	jsonData, err := json.Marshal(requestData)
-	if err != nil {
-		return nil, usage, false, fmt.Errorf("序列化请求失败: %w", err)
-	}
-
-	url := buildOpenAIEndpoint(baseURL, "/v1/chat/completions")
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		log.Error("创建 LLM HTTP 请求失败", "model", model, "err", err)
-		return nil, usage, false, &transportError{Msg: "模型请求地址配置异常，请检查服务配置", Raw: err}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-
-	resp, err := a.httpClient().Do(req)
-	if err != nil {
-		log.Warn("LLM 网络请求失败", "model", model, "err", err)
-		return nil, usage, false, &transportError{Msg: formatFriendlyTransportError(err), Raw: err}
-	}
-	defer resp.Body.Close()
-
-	// 严格检查 HTTP 状态码，记录原始响应至内部日志并向上层返回脱敏后的友好错误信息
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		rawMsg := strings.TrimSpace(string(errBody))
-		if rawMsg == "" {
-			rawMsg = resp.Status
-		}
-		log.Error("LLM API 返回错误", "status", resp.StatusCode, "body", truncate(rawMsg, 600))
-		return nil, usage, false, &apiError{
-			StatusCode: resp.StatusCode,
-			Msg:        formatFriendlyAPIError(resp.StatusCode, rawMsg),
-			RawMsg:     rawMsg,
-		}
-	}
-
-	reader := bufio.NewReader(resp.Body)
-	var sb strings.Builder
-	var reasoningSB strings.Builder
-	toolMap := make(map[int]*ToolCall)
-
-	for {
-		line, err := reader.ReadString('\n')
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "data:") {
-			data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-			if data == "[DONE]" {
-				break
-			}
-			var chunk StreamChunk
-			if jsonErr := json.Unmarshal([]byte(data), &chunk); jsonErr == nil {
-				if chunk.Usage != nil {
-					usage = *chunk.Usage
-				}
-				if len(chunk.Choices) > 0 {
-					delta := chunk.Choices[0].Delta
-					rDelta := delta.ReasoningContent
-					if rDelta == "" {
-						rDelta = delta.Reasoning
-					}
-					if rDelta != "" {
-						reasoningSB.WriteString(rDelta)
-						emitted = true
-						a.emitEvent(EventReasoning, rDelta)
-					}
-					if delta.Content != "" {
-						sb.WriteString(delta.Content)
-						emitted = true
-						if onChunk != nil {
-							onChunk(delta.Content)
-						}
-					}
-					for _, call := range delta.ToolCalls {
-						tc := toolMap[call.Index]
-						if tc == nil {
-							tc = &ToolCall{
-								ID:   call.ID,
-								Type: call.Type,
-							}
-							if tc.Type == "" {
-								tc.Type = "function"
-							}
-							toolMap[call.Index] = tc
-						}
-						if call.ID != "" {
-							tc.ID = call.ID
-						}
-						if call.Function.Name != "" {
-							tc.Function.Name += call.Function.Name
-						}
-						tc.Function.Arguments += call.Function.Arguments
-					}
-				}
-			}
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			// 读流出错或被中断：若已输出文本/思考内容则保留部分 assistant 消息（不含未完成的 tool_calls）
-			var partial *Message
-			if sb.Len() > 0 || reasoningSB.Len() > 0 {
-				partial = &Message{
-					Message:   sb.String(),
-					Reasoning: reasoningSB.String(),
-					Role:      "assistant",
-				}
-			}
-			log.Warn("读取 LLM 流式响应失败", "model", model, "err", err)
-			return partial, usage, emitted, &transportError{Msg: formatFriendlyStreamError(err), Raw: err}
-		}
-	}
-
-	indices := make([]int, 0, len(toolMap))
-	for idx := range toolMap {
-		indices = append(indices, idx)
-	}
-	sort.Ints(indices)
-
-	finalTools := make([]ToolCall, 0, len(indices))
-	for _, idx := range indices {
-		finalTools = append(finalTools, *toolMap[idx])
-	}
-
-	return &Message{
-		Message:   sb.String(),
-		Reasoning: reasoningSB.String(),
-		Role:      "assistant",
-		ToolCalls: finalTools,
-	}, usage, emitted, nil
+	return base + "/v1"
 }
 
 func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provider, model string, onChunk func(string), stripImages bool, disableTools bool) (*Message, Usage, bool, error) {
@@ -966,16 +835,27 @@ func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provid
 			}
 			continue
 		}
-		if stripImages && len(m.Attachments) > 0 {
+		if len(m.Attachments) > 0 {
+			// 附件语义（文本附件解码内联、非图片降级说明、图片保留）由
+			// core 特色层预处理，provider/Eino 只接收归一后的消息。
 			cp := m
-			var filtered []Attachment
-			for _, att := range m.Attachments {
-				if att.Kind == AttachmentKindImage || strings.HasPrefix(strings.ToLower(att.Mime), "image/") {
-					continue
+			switch content := messageToOpenAIContentWithOptions(&m, stripImages).(type) {
+			case string:
+				cp.Message = content
+				cp.Attachments = nil
+			case []contentPart:
+				var imgs []Attachment
+				for _, att := range m.Attachments {
+					mime := resolveAttachmentMime(att)
+					if supportedImageMimes[mime] || att.Kind == AttachmentKindImage {
+						imgs = append(imgs, att)
+					}
 				}
-				filtered = append(filtered, att)
+				if len(content) > 0 {
+					cp.Message = content[0].Text
+				}
+				cp.Attachments = imgs
 			}
-			cp.Attachments = filtered
 			msgs = append(msgs, cp)
 			continue
 		}
@@ -998,9 +878,9 @@ func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provid
 	if err != nil {
 		var pe *provider.APIError
 		if errors.As(err, &pe) {
-			return nil, usage, false, &apiError{StatusCode: pe.StatusCode, Msg: pe.Message, RawMsg: pe.Message}
+			return nil, usage, false, &apiError{StatusCode: pe.StatusCode, Msg: formatFriendlyAPIError(pe.StatusCode, pe.Message), RawMsg: pe.Message}
 		}
-		return nil, usage, false, &transportError{Msg: err.Error(), Raw: err}
+		return nil, usage, false, &transportError{Msg: formatFriendlyTransportError(err), Raw: err}
 	}
 	defer st.Close()
 
@@ -1017,7 +897,9 @@ func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provid
 		if err != nil {
 			var pe *provider.APIError
 			if errors.As(err, &pe) {
-				err = &apiError{StatusCode: pe.StatusCode, Msg: pe.Message, RawMsg: pe.Message}
+				err = &apiError{StatusCode: pe.StatusCode, Msg: formatFriendlyAPIError(pe.StatusCode, pe.Message), RawMsg: pe.Message}
+			} else {
+				err = &transportError{Msg: formatFriendlyStreamError(err), Raw: err}
 			}
 			return &Message{
 				Role:         "assistant",

@@ -20,7 +20,7 @@ func ExpandHome(p string) string {
 		return home
 	}
 	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
-		return filepath.Join(home, p[2:])
+		return filepath.Join(home, strings.ReplaceAll(p[2:], `\`, string(filepath.Separator)))
 	}
 	return p
 }

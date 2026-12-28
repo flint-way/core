@@ -1,22 +1,29 @@
 package provider
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/flint-way/core/types"
+	"github.com/anthropics/anthropic-sdk-go"
+	eclaude "github.com/cloudwego/eino-ext/components/model/claude"
+	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
 )
 
 const defaultAnthropicVersion = "2023-06-01"
 
-// AnthropicConfig 配置 Anthropic 原生 Messages API 驱动。
+// Eino claude 组件在 schema.Message.Extra 里存放 thinking 与其 signature 的键。
+// 组件只导出了 GetThinking，signature 的键未导出，这里按组件源码约定直接读写。
+const (
+	claudeThinkingKey    = "_eino_claude_thinking"
+	claudeThinkingSigKey = "_eino_claude_thinking_signature"
+)
+
+// AnthropicConfig 配置 Anthropic 驱动（内部委托 Eino eino-ext claude 组件）。
 type AnthropicConfig struct {
 	BaseURL    string
 	APIKey     string
@@ -24,7 +31,7 @@ type AnthropicConfig struct {
 	HTTPClient *http.Client
 }
 
-// AnthropicProvider 实现 Anthropic Messages API HTTP/SSE 协议。
+// AnthropicProvider 实现 Anthropic Messages API 协议。
 type AnthropicProvider struct {
 	baseURL string
 	apiKey  string
@@ -32,12 +39,15 @@ type AnthropicProvider struct {
 	client  *http.Client
 }
 
-// NewAnthropic 创建 Anthropic 原生驱动。
+// NewAnthropic 创建 Anthropic 驱动。
 func NewAnthropic(cfg AnthropicConfig) *AnthropicProvider {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if base == "" {
 		base = "https://api.anthropic.com"
 	}
+	// Eino/Anthropic SDK 的 BaseURL 是站点根，路径自行拼 v1/messages；
+	// 旧实现允许 BaseURL 带 /v1 后缀，这里剥掉以保持兼容。
+	base = strings.TrimSuffix(base, "/v1")
 	ver := strings.TrimSpace(cfg.Version)
 	if ver == "" {
 		ver = defaultAnthropicVersion
@@ -69,369 +79,201 @@ func (p *AnthropicProvider) Embed(_ context.Context, _ *EmbedRequest) (*EmbedRes
 }
 
 func (p *AnthropicProvider) Stream(ctx context.Context, req *Request) (Stream, error) {
-	payload := p.buildPayload(req, true)
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-	endpoint := p.baseURL + "/v1/messages"
-	if strings.HasSuffix(p.baseURL, "/v1") {
-		endpoint = p.baseURL + "/messages"
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	httpReq.Header.Set("anthropic-version", p.version)
-	if p.apiKey != "" {
-		httpReq.Header.Set("x-api-key", p.apiKey)
-	}
-
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		defer resp.Body.Close()
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-		return nil, parseAnthropicError(resp.StatusCode, raw)
-	}
-	return &anthropicStream{
-		body:    resp.Body,
-		scanner: newSSEScanner(resp.Body),
-		blocks:  make(map[int]anthropicBlockState),
-	}, nil
-}
-
-func (p *AnthropicProvider) buildPayload(req *Request, stream bool) map[string]any {
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = 8192
 	}
-	payload := map[string]any{
-		"model":      req.Model,
-		"max_tokens": maxTokens,
-		"stream":     stream,
+	apiKey := p.apiKey
+	if apiKey == "" {
+		// Anthropic SDK 在无 key 时直接构造失败（或回退读环境变量/本地 profile）。
+		// 旧实现无 key 时照常发请求、由服务端返回可分类的 APIError，
+		// 且自定义网关可能自行注入鉴权；用占位 key 保持该行为。
+		apiKey = "unused"
 	}
-	if req.Temperature != nil {
-		payload["temperature"] = *req.Temperature
+	cfg := &eclaude.Config{
+		BaseURL:     &p.baseURL,
+		APIKey:      apiKey,
+		Model:       req.Model,
+		MaxTokens:   maxTokens,
+		Temperature: float32Ptr(req.Temperature),
+		HTTPClient:  p.httpClient(),
 	}
 	if req.Thinking != nil && req.Thinking.Enabled {
 		budget := req.Thinking.BudgetTokens
 		if budget <= 0 {
 			budget = 4096
 		}
-		payload["thinking"] = map[string]any{
-			"type":          "enabled",
-			"budget_tokens": budget,
+		cfg.Thinking = &eclaude.Thinking{Enable: true, BudgetTokens: budget}
+	}
+	if req.ResponseSchema != nil {
+		s, err := toJSONSchema(req.ResponseSchema.Schema)
+		if err != nil {
+			return nil, err
 		}
+		cfg.ResponseFormat = &eclaude.ResponseFormat{Schema: s}
 	}
 
-	if len(req.SystemBlocks) > 0 {
-		sys := make([]map[string]any, 0, len(req.SystemBlocks))
-		for _, blk := range req.SystemBlocks {
-			if blk.Text == "" {
-				continue
-			}
-			item := map[string]any{
-				"type": "text",
-				"text": blk.Text,
-			}
-			if blk.CacheControl != "" {
-				item["cache_control"] = map[string]any{"type": blk.CacheControl}
-			}
-			sys = append(sys, item)
-		}
-		if len(sys) > 0 {
-			payload["system"] = sys
-		}
+	cm, err := eclaude.NewChatModel(ctx, cfg)
+	if err != nil {
+		return nil, err
 	}
+	tools, err := toSchemaTools(req.Tools)
+	if err != nil {
+		return nil, err
+	}
+	var opts []model.Option
+	if len(tools) > 0 {
+		opts = append(opts, model.WithTools(tools))
+	}
+	sr, err := cm.Stream(ctx, p.toSchemaMessages(req), opts...)
+	if err != nil {
+		return nil, p.mapError(err)
+	}
+	return newEinoStream(sr, extractClaudeSig, anthropicUsage, p.mapError), nil
+}
 
-	msgs := make([]map[string]any, 0, len(req.Messages))
+// httpClient 返回带适配 Transport 的客户端副本：
+//   - 请求侧覆写 anthropic-version（SDK 默认写死 2023-06-01，
+//     AdditionalHeaderFields 只能追加会产生重复头）；
+//   - 响应侧补 x-should-retry: false，禁用 Anthropic SDK 内置重试
+//     （默认 2 次）。重试/熔断由上层按 APIError 分类统一决策，
+//     SDK 内部重试会放大延迟并掩盖 failover 时机。
+//
+// 连接级错误（无响应）SDK 仍会重试，Eino 未暴露 MaxRetries 开关，无法在此关闭。
+func (p *AnthropicProvider) httpClient() *http.Client {
+	cli := *p.client
+	base := cli.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	version := p.version
+	cli.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		r.Header.Set("anthropic-version", version)
+		resp, err := base.RoundTrip(r)
+		if err == nil && resp != nil && resp.Header.Get("x-should-retry") == "" {
+			resp.Header.Set("x-should-retry", "false")
+		}
+		return resp, err
+	})
+	return &cli
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// toSchemaMessages 把统一请求转成 Eino 消息。语义对齐旧直连实现：
+// SystemBlocks 逐块成为 system 消息，CacheControl 非空时打 cache 断点；
+// Messages 里的 system 角色丢弃；tool 结果走 tool 角色（组件负责合并
+// 相邻 tool_result 并放入 user 消息）；assistant 的 thinking+signature
+// 经 Extra 回传（两者齐全才回传，与旧实现一致）。
+func (p *AnthropicProvider) toSchemaMessages(req *Request) []*schema.Message {
+	msgs := make([]*schema.Message, 0, len(req.SystemBlocks)+len(req.Messages))
+	for _, blk := range req.SystemBlocks {
+		if blk.Text == "" {
+			continue
+		}
+		msg := &schema.Message{Role: schema.System, Content: blk.Text}
+		if blk.CacheControl != "" {
+			// CacheControl 目前只有 "ephemeral" 一种取值，映射为组件的
+			// cache breakpoint（默认 5m TTL）。
+			msg = eclaude.SetMessageCacheControl(msg, nil)
+		}
+		msgs = append(msgs, msg)
+	}
 	for _, m := range req.Messages {
 		switch m.Role {
 		case "system":
 			continue
 		case "tool":
-			// Anthropic 要求 tool_result 放在 role="user" 的 content 数组内
-			block := map[string]any{
-				"type":        "tool_result",
-				"tool_use_id": m.ToolCallID,
-				"content":     m.Message,
-			}
-			if len(msgs) > 0 && msgs[len(msgs)-1]["role"] == "user" {
-				if arr, ok := msgs[len(msgs)-1]["content"].([]map[string]any); ok {
-					msgs[len(msgs)-1]["content"] = append(arr, block)
-					continue
-				}
-			}
-			msgs = append(msgs, map[string]any{
-				"role":    "user",
-				"content": []map[string]any{block},
+			msgs = append(msgs, &schema.Message{
+				Role:       schema.Tool,
+				Content:    m.Message,
+				ToolCallID: m.ToolCallID,
 			})
 		case "assistant":
-			var blocks []map[string]any
+			msg := &schema.Message{
+				Role:      schema.Assistant,
+				Content:   m.Message,
+				ToolCalls: toSchemaToolCalls(m.ToolCalls, true),
+			}
 			if m.Reasoning != "" && m.ReasoningSig != "" {
-				blocks = append(blocks, map[string]any{
-					"type":      "thinking",
-					"thinking":  m.Reasoning,
-					"signature": m.ReasoningSig,
-				})
-			}
-			if m.Message != "" {
-				blocks = append(blocks, map[string]any{
-					"type": "text",
-					"text": m.Message,
-				})
-			}
-			for _, tc := range m.ToolCalls {
-				var inputObj any = map[string]any{}
-				if strings.TrimSpace(tc.Function.Arguments) != "" {
-					_ = json.Unmarshal([]byte(tc.Function.Arguments), &inputObj)
+				msg.ReasoningContent = m.Reasoning
+				msg.Extra = map[string]any{
+					claudeThinkingKey:    m.Reasoning,
+					claudeThinkingSigKey: m.ReasoningSig,
 				}
-				blocks = append(blocks, map[string]any{
-					"type":  "tool_use",
-					"id":    tc.ID,
-					"name":  tc.Function.Name,
-					"input": inputObj,
-				})
 			}
-			if len(blocks) == 0 {
-				blocks = append(blocks, map[string]any{"type": "text", "text": ""})
-			}
-			msgs = append(msgs, map[string]any{
-				"role":    "assistant",
-				"content": blocks,
-			})
+			msgs = append(msgs, msg)
 		default: // user
-			var blocks []map[string]any
-			if m.Message != "" {
-				blocks = append(blocks, map[string]any{"type": "text", "text": m.Message})
-			}
-			for _, att := range m.Attachments {
-				if att.Kind == types.AttachmentKindImage && att.Base64 != "" {
-					mime := att.Mime
-					if mime == "" {
-						mime = "image/png"
-					}
-					blocks = append(blocks, map[string]any{
-						"type": "image",
-						"source": map[string]any{
-							"type":       "base64",
-							"media_type": mime,
-							"data":       att.Base64,
-						},
-					})
-				} else if att.Text != "" {
-					blocks = append(blocks, map[string]any{"type": "text", "text": att.Text})
+			msg := &schema.Message{Role: schema.User, Content: m.Message}
+			if len(m.Attachments) > 0 {
+				if parts := userInputParts(m); len(parts) > 0 {
+					msg.Content = ""
+					msg.UserInputMultiContent = parts
 				}
 			}
-			if len(blocks) == 0 {
-				blocks = append(blocks, map[string]any{"type": "text", "text": ""})
-			}
-			msgs = append(msgs, map[string]any{
-				"role":    "user",
-				"content": blocks,
-			})
+			msgs = append(msgs, msg)
 		}
 	}
-	payload["messages"] = msgs
+	return msgs
+}
 
-	if len(req.Tools) > 0 {
-		tools := make([]map[string]any, 0, len(req.Tools))
-		for _, t := range req.Tools {
-			schema := t.Parameters
-			if schema == nil {
-				schema = map[string]any{"type": "object", "properties": map[string]any{}}
-			}
-			tools = append(tools, map[string]any{
-				"name":         t.Name,
-				"description":  t.Description,
-				"input_schema": schema,
-			})
-		}
-		payload["tools"] = tools
+func extractClaudeSig(msg *schema.Message) string {
+	if msg == nil || msg.Extra == nil {
+		return ""
 	}
-	if req.ResponseSchema != nil {
-		payload["output_config"] = map[string]any{
-			"format": map[string]any{
-				"type":   "json_schema",
-				"schema": req.ResponseSchema.Schema,
-			},
-		}
+	sig, _ := msg.Extra[claudeThinkingSigKey].(string)
+	return sig
+}
+
+// anthropicUsage 还原旧 Usage 口径：PromptTokens 只含 input_tokens
+// （不含 cache read/creation），Total = Prompt + Completion。
+// Eino 组件的 PromptTokens 是三者之和，下游计价/指标按旧口径调校，故在此扣除。
+func anthropicUsage(u *schema.TokenUsage) Usage {
+	out := defaultUsage(u)
+	out.PromptTokens = u.PromptTokens - u.PromptTokenDetails.CachedTokens - u.PromptTokenDetails.CacheWriteTokens
+	if out.PromptTokens < 0 {
+		out.PromptTokens = 0
 	}
-	return payload
+	out.TotalTokens = out.PromptTokens + out.CompletionTokens
+	return out
 }
 
-type anthropicBlockState struct {
-	kind      string
-	toolIndex int
-}
-
-type anthropicStream struct {
-	body      io.ReadCloser
-	scanner   *bufio.Scanner
-	blocks    map[int]anthropicBlockState
-	toolCount int
-	usage     Usage
-	pending   []*StreamEvent
-	done      bool
-}
-
-func (s *anthropicStream) Close() error {
-	if s.body != nil {
-		return s.body.Close()
+// mapError 把 Anthropic SDK 错误映射为统一 APIError。
+// 流式中途的 error 事件 SDK 给出的 StatusCode 是响应状态（200），
+// 旧实现统一按 502 分类，这里保持：状态码 <400 时按 502 处理。
+func (p *AnthropicProvider) mapError(err error) error {
+	if err == nil {
+		return nil
 	}
-	return nil
-}
-
-func (s *anthropicStream) Next() (*StreamEvent, error) {
-	for {
-		if len(s.pending) > 0 {
-			ev := s.pending[0]
-			s.pending = s.pending[1:]
-			return ev, nil
+	var apiErr *anthropic.Error
+	if errors.As(err, &apiErr) {
+		status := apiErr.StatusCode
+		if status < 400 {
+			status = http.StatusBadGateway
 		}
-		if s.done {
-			return nil, io.EOF
-		}
-
-		evName, data, err := readSSEEvent(s.scanner)
-		if err != nil {
-			return nil, err
-		}
-		if data == "" {
-			continue
-		}
-
-		switch evName {
-		case "message_start":
-			var msg struct {
-				Message struct {
-					Usage *struct {
-						InputTokens              int `json:"input_tokens"`
-						CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-						CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-					} `json:"usage"`
-				} `json:"message"`
-			}
-			if json.Unmarshal([]byte(data), &msg) == nil && msg.Message.Usage != nil {
-				u := msg.Message.Usage
-				s.usage.PromptTokens = u.InputTokens
-				s.usage.CachedTokens = u.CacheReadInputTokens
-				s.usage.CacheCreationTokens = u.CacheCreationInputTokens
-			}
-
-		case "content_block_start":
-			var blk struct {
-				Index        int `json:"index"`
-				ContentBlock struct {
-					Type string `json:"type"`
-					ID   string `json:"id"`
-					Name string `json:"name"`
-				} `json:"content_block"`
-			}
-			if json.Unmarshal([]byte(data), &blk) == nil {
-				state := anthropicBlockState{kind: blk.ContentBlock.Type}
-				if blk.ContentBlock.Type == "tool_use" {
-					state.toolIndex = s.toolCount
-					s.toolCount++
-					s.pending = append(s.pending, &StreamEvent{
-						Type: EventToolCallDelta,
-						ToolCall: &ToolCallDelta{
-							Index: state.toolIndex,
-							ID:    blk.ContentBlock.ID,
-							Name:  blk.ContentBlock.Name,
-						},
-					})
-				}
-				s.blocks[blk.Index] = state
-			}
-
-		case "content_block_delta":
-			var d struct {
-				Index int `json:"index"`
-				Delta struct {
-					Type        string `json:"type"`
-					Text        string `json:"text"`
-					Thinking    string `json:"thinking"`
-					Signature   string `json:"signature"`
-					PartialJSON string `json:"partial_json"`
-				} `json:"delta"`
-			}
-			if json.Unmarshal([]byte(data), &d) == nil {
-				switch d.Delta.Type {
-				case "text_delta":
-					if d.Delta.Text != "" {
-						s.pending = append(s.pending, &StreamEvent{Type: EventTextDelta, Text: d.Delta.Text})
-					}
-				case "thinking_delta":
-					if d.Delta.Thinking != "" {
-						s.pending = append(s.pending, &StreamEvent{Type: EventReasoningDelta, Reasoning: d.Delta.Thinking})
-					}
-				case "signature_delta":
-					if d.Delta.Signature != "" {
-						s.pending = append(s.pending, &StreamEvent{Type: EventReasoningSig, ReasoningSig: d.Delta.Signature})
-					}
-				case "input_json_delta":
-					if state, ok := s.blocks[d.Index]; ok && state.kind == "tool_use" {
-						s.pending = append(s.pending, &StreamEvent{
-							Type: EventToolCallDelta,
-							ToolCall: &ToolCallDelta{
-								Index:     state.toolIndex,
-								Arguments: d.Delta.PartialJSON,
-							},
-						})
-					}
-				}
-			}
-
-		case "message_delta":
-			var md struct {
-				Usage *struct {
-					OutputTokens int `json:"output_tokens"`
-				} `json:"usage"`
-			}
-			if json.Unmarshal([]byte(data), &md) == nil && md.Usage != nil {
-				s.usage.CompletionTokens = md.Usage.OutputTokens
-				s.usage.TotalTokens = s.usage.PromptTokens + s.usage.CompletionTokens
-				uCopy := s.usage
-				s.pending = append(s.pending, &StreamEvent{Type: EventUsage, Usage: &uCopy})
-			}
-
-		case "message_stop":
-			s.done = true
-			return &StreamEvent{Type: EventDone}, nil
-
-		case "error":
-			var er struct {
-				Error struct {
-					Type    string `json:"type"`
-					Message string `json:"message"`
-				} `json:"error"`
-			}
-			_ = json.Unmarshal([]byte(data), &er)
-			return nil, classifyHTTPStatus("anthropic", http.StatusBadGateway, er.Error.Type, er.Error.Message)
-		}
+		msg := anthropicErrorMessage(apiErr)
+		return classifyHTTPStatus("anthropic", status, string(apiErr.Type()), msg)
 	}
+	return err
 }
 
-func parseAnthropicError(status int, raw []byte) error {
+func anthropicErrorMessage(apiErr *anthropic.Error) string {
 	var parsed struct {
 		Error struct {
-			Type    string `json:"type"`
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	_ = json.Unmarshal(raw, &parsed)
-	msg := parsed.Error.Message
-	if msg == "" {
-		msg = strings.TrimSpace(string(raw))
+	if raw := apiErr.RawJSON(); raw != "" {
+		if json.Unmarshal([]byte(raw), &parsed) == nil && parsed.Error.Message != "" {
+			return parsed.Error.Message
+		}
+		return strings.TrimSpace(raw)
 	}
-	if msg == "" {
-		msg = http.StatusText(status)
+	if apiErr.Request != nil && apiErr.Response != nil {
+		return apiErr.Error()
 	}
-	return classifyHTTPStatus("anthropic", status, parsed.Error.Type, msg)
+	return http.StatusText(apiErr.StatusCode)
 }

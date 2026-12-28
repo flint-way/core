@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 900" fill="none" role="img">
+<title>flint-way/core 架构</title>
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1280" y2="900" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#09090b"/><stop offset="100%" stop-color="#131318"/></linearGradient>
+<radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(640 90) scale(620 260)"><stop offset="0%" stop-color="#f59e0b" stop-opacity=".16"/><stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/></radialGradient>
+<marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#f59e0b"/></marker>
+<style>.f{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',Inter,sans-serif}.m{font-family:ui-monospace,'Cascadia Code',Consolas,monospace}</style></defs>
+<rect x="1" y="1" width="1278" height="898" rx="22" fill="url(#bg)" stroke="#2a2a30" stroke-width="1.5"/><rect x="1" y="1" width="1278" height="898" rx="22" fill="url(#glow)"/>
+<text x="64" y="62" class="f" fill="#fafafa" font-size="34" font-weight="800">flint-way/core 架构</text>
+<text x="64" y="94" class="f" fill="#a1a1aa" font-size="17">你负责界面，core 负责让 Agent 可控、可恢复、会主动</text>
+<rect x="1040" y="36" width="176" height="34" rx="9" fill="#f59e0b" fill-opacity=".13" stroke="#f59e0b" stroke-opacity=".5"/><text x="1128" y="58" text-anchor="middle" class="m" fill="#fbbf24" font-size="13" font-weight="700">GO · MIT · NO CGO</text>
+<rect x="48" y="122" width="1184" height="118" rx="16" fill="#101014" fill-opacity=".88" stroke="#e4e4e7" stroke-opacity=".38"/>
+<text x="72" y="152" class="m" fill="#e4e4e7" font-size="13" font-weight="700" letter-spacing="1.6">宿主层 · 你的产品</text>
+<rect x="72" y="162" width="368" height="58" rx="12" fill="#18181d" stroke="#d4d4d8" stroke-opacity=".65"/>
+<circle cx="94" cy="190" r="5" fill="#d4d4d8"/>
+<text x="110" y="197" class="f" fill="#fafafa" font-size="18" font-weight="750">CLI</text>
+<text x="94" y="202" class="f" fill="#a1a1aa" font-size="14.5">终端交互</text>
+<rect x="464" y="162" width="368" height="58" rx="12" fill="#18181d" stroke="#d4d4d8" stroke-opacity=".65"/>
+<circle cx="486" cy="190" r="5" fill="#d4d4d8"/>
+<text x="502" y="197" class="f" fill="#fafafa" font-size="18" font-weight="750">Desktop App</text>
+<text x="486" y="202" class="f" fill="#a1a1aa" font-size="14.5">桌面端 · 通知</text>
+<rect x="856" y="162" width="368" height="58" rx="12" fill="#18181d" stroke="#d4d4d8" stroke-opacity=".65"/>
+<circle cx="878" cy="190" r="5" fill="#d4d4d8"/>
+<text x="894" y="197" class="f" fill="#fafafa" font-size="18" font-weight="750">Web / API</text>
+<text x="878" y="202" class="f" fill="#a1a1aa" font-size="14.5">你的服务</text>
+<line x1="640" y1="240" x2="640" y2="266" stroke="#f59e0b" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="48" y="272" width="1184" height="330" rx="16" fill="#101014" fill-opacity=".88" stroke="#fbbf24" stroke-opacity=".38"/>
+<text x="72" y="302" class="m" fill="#fbbf24" font-size="13" font-weight="700" letter-spacing="1.6">特色层 · core 自研（框架没有的）</text>
+<rect x="72" y="316" width="368" height="76" rx="12" fill="#18181d" stroke="#f59e0b" stroke-opacity=".65"/>
+<circle cx="94" cy="344" r="5" fill="#f59e0b"/>
+<text x="110" y="351" class="f" fill="#fafafa" font-size="19" font-weight="750">主人抢占</text>
+<text x="94" y="374" class="f" fill="#a1a1aa" font-size="14.5">随时插话改向</text>
+<rect x="464" y="316" width="368" height="76" rx="12" fill="#18181d" stroke="#10b981" stroke-opacity=".65"/>
+<circle cx="486" cy="344" r="5" fill="#10b981"/>
+<text x="502" y="351" class="f" fill="#fafafa" font-size="19" font-weight="750">风控 + 事务沙箱</text>
+<text x="486" y="374" class="f" fill="#a1a1aa" font-size="14.5">敢让它动手</text>
+<rect x="856" y="316" width="368" height="76" rx="12" fill="#18181d" stroke="#38bdf8" stroke-opacity=".65"/>
+<circle cx="878" cy="344" r="5" fill="#38bdf8"/>
+<text x="894" y="351" class="f" fill="#fafafa" font-size="19" font-weight="750">DurableRun</text>
+<text x="878" y="374" class="f" fill="#a1a1aa" font-size="14.5">关机也不丢任务</text>
+<rect x="72" y="408" width="368" height="76" rx="12" fill="#18181d" stroke="#a78bfa" stroke-opacity=".65"/>
+<circle cx="94" cy="436" r="5" fill="#a78bfa"/>
+<text x="110" y="443" class="f" fill="#fafafa" font-size="19" font-weight="750">本地记忆</text>
+<text x="94" y="466" class="f" fill="#a1a1aa" font-size="14.5">SQLite + FTS5 · 不出本机</text>
+<rect x="464" y="408" width="368" height="76" rx="12" fill="#18181d" stroke="#f472b6" stroke-opacity=".65"/>
+<circle cx="486" cy="436" r="5" fill="#f472b6"/>
+<text x="502" y="443" class="f" fill="#fafafa" font-size="19" font-weight="750">反问式人格</text>
+<text x="486" y="466" class="f" fill="#a1a1aa" font-size="14.5">先问清，再开干</text>
+<rect x="856" y="408" width="368" height="76" rx="12" fill="#18181d" stroke="#fb923c" stroke-opacity=".65"/>
+<circle cx="878" cy="436" r="5" fill="#fb923c"/>
+<text x="894" y="443" class="f" fill="#fafafa" font-size="19" font-weight="750">主动唤醒</text>
+<text x="878" y="466" class="f" fill="#a1a1aa" font-size="14.5">它会主动找你</text>
+<rect x="72" y="500" width="368" height="76" rx="12" fill="#18181d" stroke="#94a3b8" stroke-opacity=".65"/>
+<circle cx="94" cy="528" r="5" fill="#94a3b8"/>
+<text x="110" y="535" class="f" fill="#fafafa" font-size="19" font-weight="750">eval / replay</text>
+<text x="94" y="558" class="f" fill="#a1a1aa" font-size="14.5">改策略先回放验证</text>
+<rect x="464" y="500" width="368" height="76" rx="12" fill="#18181d" stroke="#34d399" stroke-opacity=".65"/>
+<circle cx="486" cy="528" r="5" fill="#34d399"/>
+<text x="502" y="535" class="f" fill="#fafafa" font-size="19" font-weight="750">Actor 多 Agent</text>
+<text x="486" y="558" class="f" fill="#a1a1aa" font-size="14.5">TaskBoard + Mailbox</text>
+<rect x="856" y="500" width="368" height="76" rx="12" fill="#18181d" stroke="#facc15" stroke-opacity=".65"/>
+<circle cx="878" cy="528" r="5" fill="#facc15"/>
+<text x="894" y="535" class="f" fill="#fafafa" font-size="19" font-weight="750">上下文工程</text>
+<text x="878" y="558" class="f" fill="#a1a1aa" font-size="14.5">稳定前缀 · 保 Prompt Cache</text>
+<line x1="640" y1="602" x2="640" y2="628" stroke="#f59e0b" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="48" y="634" width="1184" height="132" rx="16" fill="#101014" fill-opacity=".88" stroke="#38bdf8" stroke-opacity=".38"/>
+<text x="72" y="664" class="m" fill="#38bdf8" font-size="13" font-weight="700" letter-spacing="1.6">通用层 · 基于 Eino（不重复造轮子）</text>
+<rect x="72" y="676" width="272" height="68" rx="12" fill="#18181d" stroke="#38bdf8" stroke-opacity=".65"/>
+<circle cx="94" cy="704" r="5" fill="#38bdf8"/>
+<text x="110" y="711" class="f" fill="#fafafa" font-size="18" font-weight="750">provider</text>
+<text x="94" y="726" class="f" fill="#a1a1aa" font-size="14.5">OpenAI · Anthropic · Gemini</text>
+<rect x="368" y="676" width="272" height="68" rx="12" fill="#18181d" stroke="#38bdf8" stroke-opacity=".65"/>
+<circle cx="390" cy="704" r="5" fill="#38bdf8"/>
+<text x="406" y="711" class="f" fill="#fafafa" font-size="18" font-weight="750">mcp</text>
+<text x="390" y="726" class="f" fill="#a1a1aa" font-size="14.5">stdio · Streamable HTTP</text>
+<rect x="664" y="676" width="272" height="68" rx="12" fill="#18181d" stroke="#38bdf8" stroke-opacity=".65"/>
+<circle cx="686" cy="704" r="5" fill="#38bdf8"/>
+<text x="702" y="711" class="f" fill="#fafafa" font-size="18" font-weight="750">tool</text>
+<text x="686" y="726" class="f" fill="#a1a1aa" font-size="14.5">InvokableTool 双向适配</text>
+<rect x="960" y="676" width="272" height="68" rx="12" fill="#18181d" stroke="#38bdf8" stroke-opacity=".65"/>
+<circle cx="982" cy="704" r="5" fill="#38bdf8"/>
+<text x="998" y="711" class="f" fill="#fafafa" font-size="18" font-weight="750">ADK bridge</text>
+<text x="982" y="726" class="f" fill="#a1a1aa" font-size="14.5">ChatModelAgent · TurnLoop</text>
+<line x1="640" y1="766" x2="640" y2="792" stroke="#f59e0b" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="48" y="798" width="1184" height="82" rx="16" fill="#101014" fill-opacity=".88" stroke="#a1a1aa" stroke-opacity=".38"/>
+<text x="72" y="828" class="m" fill="#a1a1aa" font-size="13" font-weight="700" letter-spacing="1.6">外部世界</text>
+<text x="82" y="842" class="f" fill="#fafafa" font-size="18" font-weight="700">模型 API</text><text x="82" y="866" class="f" fill="#8b8b94" font-size="14">三家原生协议</text>
+<text x="474" y="842" class="f" fill="#fafafa" font-size="18" font-weight="700">MCP Server</text><text x="474" y="866" class="f" fill="#8b8b94" font-size="14">工具生态</text>
+<text x="866" y="842" class="f" fill="#fafafa" font-size="18" font-weight="700">本地文件 / Git</text><text x="866" y="866" class="f" fill="#8b8b94" font-size="14">沙箱内执行</text>
+</svg>
