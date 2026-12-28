@@ -248,12 +248,15 @@ func messageToOpenAIMessage(m *Message, stripImages bool) map[string]interface{}
 	return msg
 }
 
-// attachCacheControl 为单条 OpenAI 格式消息的尾部内容附加 cache_control ephemeral 断点。
-func attachCacheControl(m map[string]interface{}) bool {
+// attachCacheControl 为单条 OpenAI 格式消息的尾部内容附加 cache_control 断点（带 TTL）。
+func attachCacheControl(m map[string]interface{}, ttl string) bool {
 	if m == nil {
 		return false
 	}
 	ephemeral := map[string]string{"type": "ephemeral"}
+	if ttl == "1h" {
+		ephemeral["ttl"] = "1h"
+	}
 	switch content := m["content"].(type) {
 	case string:
 		if content == "" {
@@ -298,23 +301,28 @@ func attachCacheControl(m map[string]interface{}) bool {
 	}
 }
 
-// buildOpenAIMessages 把 Agent 的消息列表转成 OpenAI 请求格式。
-// 开启 EnablePromptCache 时附加双断点：静态 system（Messages[0]）与滚动历史尾部。
+// buildOpenAIMessages 把 Agent 的消息列表转成 OpenAI 请求格式（兼容旧路径，
+// 与 provider 主路径共用同一套断点逻辑）：开启 EnablePromptCache 时附加
+// 双断点——冻结前缀末块（静态 system/摘要）与历史滚动断点
+// （最后一条可缓存历史消息，动态尾注 system 不打断点）。
 func (a *Agent) buildOpenAIMessages(stripImages bool) []interface{} {
 	out := make([]interface{}, 0, len(a.Messages))
 	raw := make([]map[string]interface{}, 0, len(a.Messages))
 	for i := range a.Messages {
-		m := messageToOpenAIMessage(&a.Messages[i], stripImages)
-		if i == 0 && a.EnablePromptCache && a.Messages[i].Role == "system" {
-			attachCacheControl(m)
-		}
-		raw = append(raw, m)
+		raw = append(raw, messageToOpenAIMessage(&a.Messages[i], stripImages))
 	}
-	if a.EnablePromptCache && len(raw) > 1 {
-		for idx := len(raw) - 1; idx > 0; idx-- {
-			if attachCacheControl(raw[idx]) {
+	if a.EnablePromptCache {
+		ttl := a.effectivePromptCacheTTL()
+		// 前缀断点：最后一个冻结前缀 system（静态提示或摘要）。
+		for i := len(a.Messages) - 1; i >= 0; i-- {
+			if isFrozenPrefixSystem(i, a.Messages[i]) {
+				attachCacheControl(raw[i], ttl)
 				break
 			}
+		}
+		// 历史滚动断点：与 provider 路径同一共享下标计算。
+		if idx := historyCacheIndex(a.Messages); idx > 0 {
+			attachCacheControl(raw[idx], ttl)
 		}
 	}
 	for _, m := range raw {
@@ -597,6 +605,16 @@ func (a *Agent) sendMessageStreamCore(ctx context.Context, onChunk func(string),
 		}
 		usage = usage.WithModel(billedModel)
 		a.Metrics.RecordLLM(usage, time.Since(start), reqErr)
+		// 每轮 cache_read/总输入 命中率可观测；真实 usage 反馈校准估算系数，
+		// 使水位触发判断随模型 tokenizer 差异自适应。
+		if usage.TotalInputTokens() > 0 {
+			log.Debug("prompt cache 命中率", "model", billedModel,
+				"cache_read", usage.CachedPromptTokens(),
+				"cache_creation", usage.CacheCreationInputTokens,
+				"total_input", usage.TotalInputTokens(),
+				"hit_rate", usage.CacheHitRate())
+		}
+		a.calibrateTokenEstimate(usage)
 		if a.Cost != nil {
 			if ev := a.Cost.Record(billedModel, usage); ev != nil {
 				a.emitEvent(EventCost, *ev)
@@ -796,8 +814,8 @@ func (a *Agent) sendMessageOnceForTarget(ctx context.Context, model, baseURL, ap
 			return a.sendMessageViaProvider(ctx, prov, resolvedModel, onChunk, stripImages, disableTools)
 		}
 	}
-	// 未注册 Provider 时的默认路径：OpenAI 兼容网关，经 Eino eino-ext 组件驱动
-	// （provider.NewOpenAI 内部委托 Eino），不再手写 HTTP/SSE。
+	// 未注册 Provider 时的默认路径：OpenAI 兼容网关，
+	// 经 provider.NewOpenAI 薄适配层驱动。
 	prov := provider.NewOpenAI(provider.OpenAIConfig{
 		BaseURL:    openAIProviderBaseURL(baseURL),
 		APIKey:     apiKey,
@@ -807,7 +825,7 @@ func (a *Agent) sendMessageOnceForTarget(ctx context.Context, model, baseURL, ap
 }
 
 // openAIProviderBaseURL 把 Agent.BaseUrl 语义（主机根或含 /v1）归一为
-// provider/Eino 组件语义（含 /v1 前缀），与旧手写路径拼 /v1/chat/completions
+// provider 适配层语义（含 /v1 前缀），与旧手写路径拼 /v1/chat/completions
 // 的行为一致，避免存量配置的请求路径变化。
 func openAIProviderBaseURL(baseURL string) string {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
@@ -822,16 +840,25 @@ func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provid
 	var usage Usage
 	emitted := false
 
+	// 三区构造（与 context 编译器同一套语义）：
+	// 1. 冻结前缀区：静态 system（Messages[0]）+ 压缩摘要 -> SystemBlocks，
+	//    断点打在最后一块并带 TTL，整段前缀一次缓存；
+	// 2. 历史区：非 system 消息纯追加，滚动断点落在最后一条可缓存消息；
+	// 3. 动态尾注区：其余 system 消息（经验/RAG/待办/钩子/纠偏等每轮易变）
+	//    移到历史之后以 user 尾注发送，永不进入缓存前缀——否则尾注一变，
+	//    其后的整段历史缓存全部失效。OpenAI/Gemini 侧同样受益于稳定顺序。
 	var sysBlocks []provider.SystemBlock
 	var msgs []Message
+	var tailNotes []Message
 	for i, m := range a.Messages {
 		if m.Role == "system" {
-			if m.Message != "" {
-				cc := ""
-				if a.EnablePromptCache && i == 0 {
-					cc = "ephemeral"
-				}
-				sysBlocks = append(sysBlocks, provider.SystemBlock{Text: m.Message, CacheControl: cc})
+			if m.Message == "" {
+				continue
+			}
+			if isFrozenPrefixSystem(i, m) {
+				sysBlocks = append(sysBlocks, provider.SystemBlock{Text: m.Message})
+			} else {
+				tailNotes = append(tailNotes, Message{Role: "user", Message: m.Message})
 			}
 			continue
 		}
@@ -867,14 +894,35 @@ func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provid
 		for _, mt := range a.GetToolDefinitions() {
 			toolDefs = append(toolDefs, mt.Function)
 		}
+		// 工具顺序固定（GetToolDefinitions 已按名排序，此处再兜底排序，
+		// 含 MCP 工具在内顺序与注册顺序无关，保证前缀逐字稳定）。
+		sort.SliceStable(toolDefs, func(i, j int) bool { return toolDefs[i].Name < toolDefs[j].Name })
 	}
 
-	st, err := prov.Stream(ctx, &provider.Request{
-		Model:        model,
-		SystemBlocks: sysBlocks,
-		Messages:     msgs,
-		Tools:        toolDefs,
-	})
+	// 前缀哈希可观测：变化即缓存前缀失效，计数进 metrics 并打日志定位易变注入。
+	if a.recordPrefixHash(sysBlocks, toolDefs) {
+		log.Info("prompt cache 稳定前缀已变化，缓存将重新建立",
+			"prefix_changes", a.Metrics.Snapshot().PrefixHashChanges)
+	}
+
+	req := provider.NewRequest(model)
+	req.SystemBlocks = sysBlocks
+	req.Tools = toolDefs
+	if a.EnablePromptCache {
+		ttl := a.effectivePromptCacheTTL()
+		if len(sysBlocks) > 0 {
+			sysBlocks[len(sysBlocks)-1].CacheControl = "ephemeral"
+			sysBlocks[len(sysBlocks)-1].CacheTTL = ttl
+		}
+		// 滚动断点在尾注追加之前计算，尾注永远在断点之后。
+		req.HistoryCacheIndex = historyCacheIndex(msgs)
+		req.CacheTTL = ttl
+	}
+	req.Messages = append(msgs, tailNotes...)
+	// 记录发送前估算（含前缀与工具），供 usage 反馈校准。
+	a.lastRequestEstimate = estimateMessagesTokens(a.Messages) + len(toolDefs)*64
+
+	st, err := prov.Stream(ctx, req)
 	if err != nil {
 		var pe *provider.APIError
 		if errors.As(err, &pe) {

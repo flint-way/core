@@ -10,41 +10,17 @@ import (
 	"time"
 )
 
+// trimMessage 无摘要的兜底修剪：与 TrimWithSummary 共用攒批切分点，
+// 一次性修剪到目标水位/目标条数，而非只砍到上限边缘每轮重复修剪。
 func (a *Agent) trimMessage() {
-	if len(a.Messages) <= a.MaxHistory {
+	trigger, target := a.compactionWaterlines()
+	overHistory := a.MaxHistory > 0 && len(a.Messages) > a.MaxHistory
+	if !overHistory && a.estimateContextTokens() <= trigger {
 		return
 	}
-	difference := len(a.Messages) - a.MaxHistory
-	startIdxR := difference
-	startIdxL := startIdxR - 1
-	outIdx := -1
-	for startIdxL >= 1 || startIdxR < len(a.Messages) {
-		if startIdxL >= 1 {
-			if a.Messages[startIdxL].Role == "user" {
-				outIdx = startIdxL
-				break
-			}
-			startIdxL--
-		}
-		if startIdxR < len(a.Messages) {
-			if a.Messages[startIdxR].Role == "user" {
-				outIdx = startIdxR
-				break
-			}
-			startIdxR++
-		}
-	}
-	if outIdx == -1 {
-		// 兜底：窗口内找不到 user 边界时（例如全是 tool/assistant），
-		// 直接保留 system + 尾部 MaxHistory 条，防止上下文无限增长。
-		// 切点向后跳过开头的 tool 消息，避免切断 tool_calls 与 tool 结果的配对。
-		outIdx = difference
-		for outIdx < len(a.Messages) && a.Messages[outIdx].Role == "tool" {
-			outIdx++
-		}
-		if outIdx >= len(a.Messages) {
-			outIdx = len(a.Messages) - 1
-		}
+	outIdx := a.batchSplitIndex(target, a.compactionTargetCount())
+	if outIdx <= 1 || outIdx >= len(a.Messages) {
+		return
 	}
 	a.Messages = append([]Message{a.Messages[0]}, a.Messages[outIdx:]...)
 }
@@ -309,8 +285,9 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 			extendBudget(n)
 		}
 
-		// 循环内动态上下文压缩：单轮长工具链超过 MaxContextTokens 时自动压缩历史，防止撑爆窗口
-		if a.MaxContextTokens > 0 && estimateMessagesTokens(a.Messages) > a.MaxContextTokens {
+		// 循环内攒批压缩：单轮长工具链涨过触发水位（默认窗口 70%）时
+		// 一次性压到目标水位；未触发时旧消息一字不改，保 Prompt Cache 前缀。
+		if trigger, _ := a.compactionWaterlines(); a.estimateContextTokens() > trigger {
 			beforeMsgs := len(a.Messages)
 			if err := a.TrimWithSummary(runCtx); err != nil {
 				log.Warn("循环内摘要压缩失败，回退普通修剪", "err", err)

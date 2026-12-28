@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,7 +27,11 @@ const (
 	EventDone           EventType = "done"
 )
 
-// Provider 统一抽象大模型厂商驱动（内部委托 Eino eino-ext 组件）。
+// Provider 统一抽象大模型厂商驱动。三家适配器都是自研薄 HTTP
+// 客户端（anthropic.go / openai.go / gemini.go），不依赖任何厂商
+// SDK 或 Eino 模型组件；协议细节封在各自文件里，共享传输原语见
+// transport.go，接口与类型不泄漏任何厂商类型。添加模型时按协议
+// 名从 Registry 选适配器，宿主零感知；新厂商 = 新加一个适配器文件。
 type Provider interface {
 	Name() string
 	Stream(ctx context.Context, req *Request) (Stream, error)
@@ -44,6 +49,7 @@ type Stream interface {
 type SystemBlock struct {
 	Text         string `json:"text"`
 	CacheControl string `json:"cache_control,omitempty"` // 例如 "ephemeral"
+	CacheTTL     string `json:"cache_ttl,omitempty"`     // "" 或 "5m" = 默认 5 分钟；"1h" = 1 小时
 }
 
 // JSONSchema 描述原生结构化输出（Structured Output）约束。
@@ -71,6 +77,25 @@ type Request struct {
 	Thinking       *ThinkingConfig
 	MaxTokens      int
 	Temperature    *float64
+	// HistoryCacheIndex 是历史滚动 Prompt Cache 断点的位置：
+	// -1 = 无滚动断点；>=0 = 在 Messages[该下标] 的最后一个内容块
+	// 打 cache_control 断点。注意零值 0 表示断点在第一条消息，
+	// 不需要断点时必须显式设 -1。
+	HistoryCacheIndex int
+	CacheTTL          string // 滚动断点的 TTL，语义同 SystemBlock.CacheTTL
+}
+
+// Prompt Cache TTL 取值（SystemBlock.CacheTTL / Request.CacheTTL）。
+const (
+	CacheTTL5m = "5m" // 厂商默认 5 分钟
+	CacheTTL1h = "1h" // 1 小时
+)
+
+// NewRequest 构造带安全默认值的请求：HistoryCacheIndex=-1（无滚动断点）。
+// 直接用结构体字面量构造时注意零值 0 表示断点在第一条消息，
+// 不需要滚动断点必须显式设 -1，推荐统一走本构造器。
+func NewRequest(model string) *Request {
+	return &Request{Model: model, HistoryCacheIndex: -1}
 }
 
 // ToolCallDelta 表示流式工具调用增量片段。
@@ -296,4 +321,36 @@ func (r *Registry) Resolve(model string) (Provider, string, error) {
 		return p, trimmed, nil
 	}
 	return nil, "", fmt.Errorf("provider: no registered provider for model %q (expected %q)", model, targetName)
+}
+
+// normalizeToolArgs 保证工具参数是合法 JSON 对象字符串：
+// 空/非法参数回退为 {}，供需要结构化参数的适配器
+// （Anthropic tool_use.input、Gemini functionCall.args）使用。
+func normalizeToolArgs(args string) string {
+	trimmed := strings.TrimSpace(args)
+	if trimmed == "" {
+		return "{}"
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return "{}"
+	}
+	return args
+}
+
+// joinSystemBlocks 把 SystemBlocks 合并为单条 system 文本
+// （OpenAI 用；Anthropic 逐块保留以支持 CacheControl 断点，
+// Gemini 逐块进 systemInstruction）。
+func joinSystemBlocks(blocks []SystemBlock) string {
+	var sb strings.Builder
+	for _, blk := range blocks {
+		if blk.Text == "" {
+			continue
+		}
+		if sb.Len() > 0 {
+			sb.WriteString("\n\n")
+		}
+		sb.WriteString(blk.Text)
+	}
+	return sb.String()
 }

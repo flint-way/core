@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -226,54 +228,50 @@ func (s *Summarizer) callSummarizeOnce(ctx context.Context, prevSummary, history
 		}
 	}
 
-	// 摘要请求经 provider 层（Eino eino-ext 组件）发出，不再手写 HTTP。
+	// 摘要请求经 provider 薄适配层发出。
 	prov := provider.NewOpenAI(provider.OpenAIConfig{
 		BaseURL:    openAIProviderBaseURL(targetBaseURL),
 		APIKey:     targetAPIKey,
 		HTTPClient: s.Agent.httpClient(),
 	})
-	resp, err := prov.Complete(ctx, &provider.Request{
-		Model: targetModel,
-		SystemBlocks: []provider.SystemBlock{
-			{Text: "你是一个对话摘要助手，负责将长对话压缩为简洁的摘要。"},
-		},
-		Messages: []types.Message{
-			{Role: "user", Message: summaryPrompt},
-		},
-	})
+	req := provider.NewRequest(targetModel) // HistoryCacheIndex=-1：摘要请求无滚动断点
+	req.SystemBlocks = []provider.SystemBlock{
+		{Text: "你是一个对话摘要助手，负责将长对话压缩为简洁的摘要。"},
+	}
+	req.Messages = []types.Message{
+		{Role: "user", Message: summaryPrompt},
+	}
+	resp, err := prov.Complete(ctx, req)
 	if err != nil {
 		return "", fmt.Errorf("摘要服务错误: %w", err)
 	}
 	return strings.TrimSpace(resp.Message.Message), nil
 }
 
-// TrimWithSummary 修剪消息并生成摘要
-// 当消息数超过 MaxHistory 或估算 Token 超过 MaxContextTokens 时，总结将被修剪的旧消息，
-// 将摘要作为 system 消息插入开头，然后保留最近的对话。
+// TrimWithSummary 攒批压缩：估算用量超过触发水位（默认模型窗口 70%，
+// 或显式 MaxContextTokens；条数超过显式 MaxHistory 硬上限时同理）才执行，
+// 一次性把历史压到目标水位（默认窗口 30%）附近。未触发时直接返回、
+// 旧消息一字不改，历史纯追加以保 Prompt Cache 前缀命中；压完后
+// 新前缀冻结，直到再次涨到触发水位才下一次压缩。
 func (a *Agent) TrimWithSummary(ctx context.Context) error {
-	overHistory := len(a.Messages) > a.MaxHistory
-	overTokens := a.MaxContextTokens > 0 && estimateMessagesTokens(a.Messages) > a.MaxContextTokens
+	trigger, target := a.compactionWaterlines()
+	overHistory := a.MaxHistory > 0 && len(a.Messages) > a.MaxHistory
+	overTokens := a.estimateContextTokens() > trigger
 	if !overHistory && !overTokens {
 		return nil
 	}
 
-	// L1 零成本微压缩：优先折叠早期大型工具输出，能降回预算内则跳过 LLM 摘要调用
+	// L1 零成本微压缩：一次性折叠全部早期大型工具输出（攒批，非逐轮小改），
+	// 能降回触发水位内则跳过 LLM 摘要调用。
 	if a.MicroCompact(MicroCompactKeepRecent) > 0 {
-		overHistory = len(a.Messages) > a.MaxHistory
-		overTokens = a.MaxContextTokens > 0 && estimateMessagesTokens(a.Messages) > a.MaxContextTokens
+		overHistory = a.MaxHistory > 0 && len(a.Messages) > a.MaxHistory
+		overTokens = a.estimateContextTokens() > trigger
 		if !overHistory && !overTokens {
 			return nil
 		}
 	}
 
-	difference := len(a.Messages) - a.MaxHistory
-	if difference <= 1 {
-		difference = len(a.Messages) / 2
-	}
-	if difference < 2 {
-		return nil
-	}
-	outIdx := findSafeSplitIndex(a.Messages, difference)
+	outIdx := a.batchSplitIndex(target, a.compactionTargetCount())
 	if outIdx <= 1 || outIdx >= len(a.Messages) {
 		return nil
 	}
@@ -282,10 +280,12 @@ func (a *Agent) TrimWithSummary(ctx context.Context) error {
 	toSummarize := a.Messages[1:outIdx]
 	if len(toSummarize) == 0 {
 		a.Messages = append([]Message{a.Messages[0]}, a.Messages[outIdx:]...)
+		a.Metrics.RecordCompaction()
 		return nil
 	}
 
-	log.Info("正在生成上下文摘要...", "messages", len(toSummarize))
+	log.Info("正在生成上下文摘要...", "messages", len(toSummarize),
+		"est_tokens", a.estimateContextTokens(), "trigger", trigger, "target", target)
 
 	// PreCompact 钩子：在 LLM 摘要真正发生前触发（MicroCompact 零成本折叠不触发）；非零退出码视为阻止压缩
 	if a.Hooks != nil {
@@ -297,32 +297,63 @@ func (a *Agent) TrimWithSummary(ctx context.Context) error {
 		}
 	}
 
-	summarizer := &Summarizer{Agent: a}
-	summary, err := summarizer.Summarize(ctx, toSummarize)
-	if err != nil {
-		log.Warn("摘要生成失败，退化为直接修剪", "err", err)
-		a.Messages = append([]Message{a.Messages[0]}, a.Messages[outIdx:]...)
-		return nil
+	// 摘要哈希缓存：同一历史段（重试/回放/重复触发）复用已生成摘要，
+	// 省一次 LLM 调用且保证压缩后前缀文本逐字稳定。
+	cacheKey := summaryCacheKey(toSummarize)
+	summary, cached := a.summaryCache[cacheKey]
+	if !cached {
+		summarizer := &Summarizer{Agent: a}
+		var err error
+		summary, err = summarizer.Summarize(ctx, toSummarize)
+		if err != nil {
+			log.Warn("摘要生成失败，退化为直接修剪", "err", err)
+			a.Messages = append([]Message{a.Messages[0]}, a.Messages[outIdx:]...)
+			a.Metrics.RecordCompaction()
+			return nil
+		}
+		if a.summaryCache == nil || len(a.summaryCache) >= 64 {
+			a.summaryCache = make(map[string]string)
+		}
+		a.summaryCache[cacheKey] = summary
 	}
 
-	log.Info("摘要生成成功", "summary", summary)
+	log.Info("摘要生成成功", "summary", summary, "cached", cached)
 
-	// 构建新消息列表：system + 摘要 system + 保留的最近消息
+	// 构建新消息列表：system + 摘要 system + 保留的最近消息。
+	// 摘要作为冻结前缀第二块参与 Prompt Cache，直到下一次攒批压缩。
 	summaryMsg := Message{
 		Role:    "system",
 		Message: summaryMessagePrefix + summary,
 	}
-
 	newMessages := []Message{a.Messages[0], summaryMsg}
 	newMessages = append(newMessages, a.Messages[outIdx:]...)
 	a.Messages = newMessages
+	a.Metrics.RecordCompaction()
 
 	// 如果启用了记忆，更新会话摘要
 	if a.EnableMemory && a.CurrentSession != nil {
 		a.MemoryStore.SetSummary(a.CurrentSession.ID, summary)
 	}
-
 	return nil
+}
+
+// summaryCacheKey 对待摘要历史段做内容哈希（角色+正文+工具调用），
+// 同段同键，与时间/会话无关。
+func summaryCacheKey(msgs []Message) string {
+	h := sha256.New()
+	for _, m := range msgs {
+		h.Write([]byte(m.Role))
+		h.Write([]byte{0})
+		h.Write([]byte(m.Message))
+		h.Write([]byte{0})
+		for _, tc := range m.ToolCalls {
+			h.Write([]byte(tc.Function.Name))
+			h.Write([]byte{0})
+			h.Write([]byte(tc.Function.Arguments))
+			h.Write([]byte{0})
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // findSafeSplitIndex 在 target 附近寻找安全的上下文切分点（>=2），

@@ -254,11 +254,11 @@ func TestExperienceStoreCrossSessionPersistAndInject(t *testing.T) {
 			} `json:"messages"`
 		}
 		_ = json.Unmarshal(body, &req)
+		// 动态尾注（经验等）以 user 尾注发送以保 Prompt Cache 前缀，
+		// 故按内容而非角色捕获全部消息。
 		capturedSystem = nil
 		for _, m := range req.Messages {
-			if m.Role == "system" {
-				capturedSystem = append(capturedSystem, m.Content)
-			}
+			capturedSystem = append(capturedSystem, m.Content)
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte(sseTextResponse("done")))
@@ -288,7 +288,7 @@ func TestExperienceStoreCrossSessionPersistAndInject(t *testing.T) {
 		}
 	}
 	if expSysCount != 1 {
-		t.Fatalf("expected exactly 1 injected experience system message (no duplication), got %d (%v)", expSysCount, capturedSystem)
+		t.Fatalf("expected exactly 1 injected experience tail message (no duplication), got %d (%v)", expSysCount, capturedSystem)
 	}
 }
 

@@ -83,15 +83,16 @@ func TestOpenAIStreamSchemaAndEmbed(t *testing.T) {
 
 func TestAnthropicStreamThinkingSigAndCache(t *testing.T) {
 	var captured map[string]any
-	var gotKey string
+	var gotKey, gotPath, gotVersion string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotKey = r.Header.Get("x-api-key")
+		gotPath = r.URL.Path
+		gotVersion = r.Header.Get("anthropic-version")
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &captured)
 
 		w.Header().Set("Content-Type", "text/event-stream")
-		// 每帧 data 内带 type 字段，与真实 Anthropic API 一致
-		//（SDK 按 data.type 判别事件，旧直连实现按 SSE event 名判别）。
+		// 每帧 data 内带 type 字段，与真实 Anthropic API 一致。
 		fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":20,\"cache_read_input_tokens\":12,\"cache_creation_input_tokens\":8}}}\n\n")
 		fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\"}}\n\n")
 		fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"ponder\"}}\n\n")
@@ -122,17 +123,41 @@ func TestAnthropicStreamThinkingSigAndCache(t *testing.T) {
 	if gotKey != "ant-key" {
 		t.Fatalf("expected x-api-key ant-key, got %q", gotKey)
 	}
+	if gotPath != "/v1/messages" || gotVersion != "2023-06-01" {
+		t.Fatalf("unexpected path/version: %s %s", gotPath, gotVersion)
+	}
 	if resp.Message.Reasoning != "ponder" || resp.Message.ReasoningSig != "sig_abc" || resp.Message.Message != "done" {
 		t.Fatalf("unexpected anthropic message: %+v", resp.Message)
 	}
-	if len(resp.Message.ToolCalls) != 1 || resp.Message.ToolCalls[0].ID != "tu_1" {
+	if len(resp.Message.ToolCalls) != 1 || resp.Message.ToolCalls[0].ID != "tu_1" ||
+		resp.Message.ToolCalls[0].Function.Name != "read" ||
+		resp.Message.ToolCalls[0].Function.Arguments != `{"p":"a"}` {
 		t.Fatalf("unexpected anthropic tool calls: %+v", resp.Message.ToolCalls)
 	}
-	if resp.Usage.CachedTokens != 12 || resp.Usage.CacheCreationTokens != 8 || resp.Usage.CompletionTokens != 9 {
+	// Usage 口径：Prompt 只含 input_tokens，Total = Prompt + Completion。
+	if resp.Usage.PromptTokens != 20 || resp.Usage.CachedTokens != 12 ||
+		resp.Usage.CacheCreationTokens != 8 || resp.Usage.CompletionTokens != 9 ||
+		resp.Usage.TotalTokens != 29 {
 		t.Fatalf("unexpected anthropic usage: %+v", resp.Usage)
 	}
-	if captured["output_config"] == nil || captured["thinking"] == nil {
-		t.Fatalf("missing output_config or thinking in payload: %v", captured)
+	thinking, _ := captured["thinking"].(map[string]any)
+	if thinking["type"] != "enabled" || thinking["budget_tokens"] != float64(2048) {
+		t.Fatalf("unexpected thinking in payload: %v", captured["thinking"])
+	}
+	outputCfg, _ := captured["output_config"].(map[string]any)
+	format, _ := outputCfg["format"].(map[string]any)
+	if format["type"] != "json_schema" || format["schema"] == nil {
+		t.Fatalf("unexpected output_config in payload: %v", captured["output_config"])
+	}
+	// SystemBlocks 的 CacheControl 必须落成 cache_control 断点。
+	system, _ := captured["system"].([]any)
+	if len(system) != 1 {
+		t.Fatalf("unexpected system blocks: %v", captured["system"])
+	}
+	sysBlk, _ := system[0].(map[string]any)
+	cacheCtrl, _ := sysBlk["cache_control"].(map[string]any)
+	if sysBlk["text"] != "base sys" || cacheCtrl["type"] != "ephemeral" {
+		t.Fatalf("missing cache_control breakpoint: %v", sysBlk)
 	}
 }
 
@@ -146,8 +171,7 @@ func TestGeminiStreamAndEmbed(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		// thoughtSignature 挂在 functionCall part 上，与真实 Gemini API 一致
-		//（挂 thought part 时 Eino 组件会丢弃该签名）。
+		// thoughtSignature 挂在 functionCall part 上，与真实 Gemini API 一致。
 		fmt.Fprint(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"hmm\"},{\"text\":\"ans\"},{\"functionCall\":{\"name\":\"lookup\",\"args\":{\"q\":\"go\"}},\"thoughtSignature\":\"gsig\"}]}}],\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":3,\"totalTokenCount\":10,\"cachedContentTokenCount\":2}}\n\n")
 	}))
 	defer srv.Close()
@@ -213,8 +237,8 @@ func TestRegistryResolveAndAPIError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// 带一条 user 消息：Eino 组件在发请求前校验 input 非空，
-	// 空请求到不了 mock 的 429（旧直连实现会把空 messages 发出去）。
+	// 带一条 user 消息：适配器在发请求前校验 messages 非空，
+	// 空请求到不了 mock 的 429。
 	_, err = NewAnthropic(AnthropicConfig{BaseURL: srv.URL}).Complete(context.Background(), &Request{Model: "claude", Messages: []types.Message{{Role: "user", Message: "hi"}}})
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || !apiErr.Retryable || !apiErr.Failover || apiErr.StatusCode != 429 {

@@ -136,7 +136,7 @@ func main() {
 }
 ```
 
-换 Anthropic / Gemini 只需换成 `provider.NewAnthropic(...)` / `provider.NewGemini(...)`；三家都是原生协议，经 eino-ext 组件驱动。也可以不注册 provider，用 `agent.WithEndpoint(baseURL, apiKey)` 接任何 OpenAI 兼容网关。
+换 Anthropic / Gemini 只需换成 `provider.NewAnthropic(...)` / `provider.NewGemini(...)`；三家都是原生协议，且全部走自研薄 HTTP 适配层——零厂商 SDK，添加任意一家协议的模型都不背 SDK 体积。也可以不注册 provider，用 `agent.WithEndpoint(baseURL, apiKey)` 接任何 OpenAI 兼容网关。
 
 危险操作先问你——审批就是一个回调：
 
@@ -204,7 +204,7 @@ Run 状态机持久化到 SQLite，进程重启后 `Pause` / `Resume` 精确续�
 | :--- | :--- |
 | `agent` | 运行时外壳：Run 循环、抢占队列、预算与熔断、DurableRun、中间件链、Eino 桥接 |
 | `agent/events` · `observability` · `policy` · `model` | 事件总线、指标与轨迹、L0–L3 风控审计、多模型故障转移与成本统计 |
-| `provider` | OpenAI / Anthropic / Gemini 驱动（内部委托 eino-ext），统一流式事件与错误分类 |
+| `provider` | OpenAI / Anthropic / Gemini 自研薄 HTTP 适配层（零厂商 SDK；共享传输层，每家协议封在一个文件里），统一流式事件与错误分类 |
 | `tool` | 工具契约与注册表，及与 Eino `InvokableTool` 的双向适配 |
 | `mcp` | MCP 客户端：stdio + Streamable HTTP，工具发现与调用经 eino-ext |
 | `multiagent` | Actor 协同：Coordinator、TaskBoard、Mailbox、RoleSpec、worktree 隔离 |
@@ -219,7 +219,7 @@ Run 状态机持久化到 SQLite，进程重启后 `Pause` / `Resume` 精确续�
 ## 设计取舍
 
 - **库形态，零端侧耦合。** 代价是宿主自己接一层交互，收益是同一内核复用于 CLI、桌面与 Web。
-- **通用层用框架，特色层自研。** 代价是三家官方 SDK 的依赖体积——这是三家原生协议的固有成本。
+- **通用层用框架，特色层自研。** 三家厂商协议不用官方 SDK，而是自研薄 HTTP 适配层：多一点协议维护，换来依赖图里没有 AWS/Google auth/gRPC 依赖树，web wasm 也保持轻量。
 - **对外 API 稳定优先。** 内部实现可换，宿主面对的类型与签名尽量不变，Eino 类型不泄漏到主 API 面。
 - **纯 Go，无 CGO。** 交叉编译与分发简单；个别依赖在新版 Go 上自动回退标准库实现，功能不受影响。
 - **许可证宽松。** core 为 MIT，依赖均为 MIT / Apache / BSD。

@@ -45,21 +45,31 @@ type Agent struct {
 	subAgentSem        chan struct{} // 并发槽位信号量，EnableMultiAgent 时按 SubAgentConcurrent 初始化
 	AdaptiveSteps      bool          `json:"adaptive_steps,omitempty"`
 	StepExtendSize     int           `json:"step_extend_size,omitempty"`
-	MaxHistory         int           `json:"max_history"`
-	MaxContextTokens   int           `json:"max_context_tokens"`
-	Profile            string        `json:"profile"`
-	WorkDir            string        `json:"work_dir,omitempty"`
-	AuditLogPath       string        `json:"-"`
-	EnableFileMentions bool          `json:"enable_file_mentions"`
-	MemoryStore        *MemoryStore  `json:"-"`
-	CurrentSession     *Session      `json:"-"`
-	EnableMemory       bool          `json:"enable_memory"`
-	ragMu              sync.RWMutex
-	RAGStore           *RAGStore `json:"-"`
-	EnableRAG          bool      `json:"enable_rag"`
-	AutoInjectRAG      bool      `json:"auto_inject_rag"`
-	RAGDir             string    `json:"rag_dir"`
-	Metrics            *Metrics  `json:"-"`
+	// MaxHistory 历史条数硬上限（0 = 不限条数，由 Token 水位线治理攒批压缩）。
+	MaxHistory int `json:"max_history"`
+	// MaxContextTokens 显式攒批压缩触发水位（Token）；0 = 按模型窗口动态计算
+	// （默认触发 70% / 目标 30%）。显式设置优先于动态窗口。
+	MaxContextTokens int `json:"max_context_tokens"`
+	// ModelContextWindow 显式模型上下文窗口（Token）；0 = 内置模型族表匹配，
+	// 未知模型回退保守假设。仅在 MaxContextTokens 未显式设置时参与水位计算。
+	ModelContextWindow int `json:"model_context_window,omitempty"`
+	// CompactTriggerRatio / CompactTargetRatio 攒批压缩触发/目标水位比例
+	// （占窗口；0 = 默认 0.70 / 0.30）。
+	CompactTriggerRatio float64      `json:"compact_trigger_ratio,omitempty"`
+	CompactTargetRatio  float64      `json:"compact_target_ratio,omitempty"`
+	Profile             string       `json:"profile"`
+	WorkDir             string       `json:"work_dir,omitempty"`
+	AuditLogPath        string       `json:"-"`
+	EnableFileMentions  bool         `json:"enable_file_mentions"`
+	MemoryStore         *MemoryStore `json:"-"`
+	CurrentSession      *Session     `json:"-"`
+	EnableMemory        bool         `json:"enable_memory"`
+	ragMu               sync.RWMutex
+	RAGStore            *RAGStore `json:"-"`
+	EnableRAG           bool      `json:"enable_rag"`
+	AutoInjectRAG       bool      `json:"auto_inject_rag"`
+	RAGDir              string    `json:"rag_dir"`
+	Metrics             *Metrics  `json:"-"`
 	// Cost 美元成本跟踪器（nil = 不计费）。由 bootstrap 装配；每轮 LLM 请求后 Record，触线发 EventCost。
 	Cost *CostTracker `json:"-"`
 
@@ -112,8 +122,18 @@ type Agent struct {
 
 	// ScratchDir 大工具输出落盘目录（为空时回退 ~/.flintway/scratch）。
 	ScratchDir string `json:"-"`
-	// EnablePromptCache 是否在请求静态 system 消息上附加 cache_control 断点。
+	// EnablePromptCache 是否附加 Prompt Cache 断点（稳定前缀 + 历史滚动断点）。
 	EnablePromptCache bool `json:"enable_prompt_cache,omitempty"`
+	// PromptCacheTTL Prompt Cache 断点 TTL（"" = 默认 "1h"；"5m" = 厂商默认短 TTL）。
+	PromptCacheTTL string `json:"prompt_cache_ttl,omitempty"`
+
+	// summaryCache 摘要哈希缓存：同一历史段重复压缩时复用已生成摘要，
+	// 避免重复 LLM 调用且保证压缩后前缀文本稳定。
+	summaryCache map[string]string
+	// tokenEstimateScale 用真实 usage 校准后的估算缩放系数（0 = 未校准，按 1 计）。
+	tokenEstimateScale float64
+	// lastRequestEstimate 上一请求发送前的原始估算 Token，供 usage 反馈校准。
+	lastRequestEstimate int
 
 	// Events 统一事件总线（广播推理、工具、状态、队列、容灾与轨迹事件，保留各 On* 回调兼容）。
 	Events *EventBus `json:"-"`
@@ -426,7 +446,7 @@ func (a *Agent) GetRiskyTools() []string {
 func (a *Agent) EstimateContextTokens() int {
 	a.runMu.Lock()
 	defer a.runMu.Unlock()
-	return estimateMessagesTokens(a.Messages)
+	return a.estimateContextTokens()
 }
 
 func (a *Agent) setSteps(steps []TaskStep) {

@@ -15,33 +15,37 @@ import (
 
 // Config 定义 Agent 的强类型显式配置（默认不隐式读取环境变量）。
 type Config struct {
-	WorkDir            string
-	Model              string
-	AvailableModels    []string
-	BaseURL            string
-	APIKey             string
-	SystemPrompt       string
-	PermissionMode     string
-	MaxStep            int64
-	StepExtendSize     int
-	MaxHistory         int
-	MaxContextTokens   int
-	MaxRunDuration     time.Duration
-	TokenBudget        int64
-	ToolTimeout        time.Duration
-	ToolMaxRetries     int
-	EnableFileMentions bool
-	EnablePromptCache  bool
-	HTTPClient         *http.Client
-	Providers          []provider.Provider
-	Stores             store.Bundle
-	Interaction        InteractionHandler
-	Tools              []tool.Tool
-	RunMiddlewares     []RunMiddleware
-	ModelMiddlewares   []ModelMiddleware
-	ToolMiddlewares    []ToolMiddleware
-	CostLimits         *CostLimits
-	PricingFile        string
+	WorkDir             string
+	Model               string
+	AvailableModels     []string
+	BaseURL             string
+	APIKey              string
+	SystemPrompt        string
+	PermissionMode      string
+	MaxStep             int64
+	StepExtendSize      int
+	MaxHistory          int
+	MaxContextTokens    int
+	ModelContextWindow  int
+	CompactTriggerRatio float64
+	CompactTargetRatio  float64
+	MaxRunDuration      time.Duration
+	TokenBudget         int64
+	ToolTimeout         time.Duration
+	ToolMaxRetries      int
+	EnableFileMentions  bool
+	EnablePromptCache   bool
+	PromptCacheTTL      string
+	HTTPClient          *http.Client
+	Providers           []provider.Provider
+	Stores              store.Bundle
+	Interaction         InteractionHandler
+	Tools               []tool.Tool
+	RunMiddlewares      []RunMiddleware
+	ModelMiddlewares    []ModelMiddleware
+	ToolMiddlewares     []ToolMiddleware
+	CostLimits          *CostLimits
+	PricingFile         string
 }
 
 // Option 用于以声明式方式配置 Agent。
@@ -50,16 +54,22 @@ type Option func(*Config) error
 func defaultConfig() Config {
 	cwd, _ := os.Getwd()
 	return Config{
-		WorkDir:            cwd,
-		MaxStep:            0, // 默认不限步数，由 Doom Loop 熔断、MaxRunDuration 与 TokenBudget 兜底
-		StepExtendSize:     20,
-		MaxHistory:         20,
-		MaxContextTokens:   24000,
-		MaxRunDuration:     10 * time.Minute,
-		ToolTimeout:        60 * time.Second,
-		ToolMaxRetries:     1,
-		PermissionMode:     PermissionAsk,
-		EnableFileMentions: true,
+		WorkDir:        cwd,
+		MaxStep:        0, // 默认不限步数，由 Doom Loop 熔断、MaxRunDuration 与 TokenBudget 兜底
+		StepExtendSize: 20,
+		// 条数与 Token 预算默认不写死：MaxHistory=0 不限条数，
+		// MaxContextTokens=0 按模型窗口动态算水位（触发 70% / 目标 30%），
+		// 避免大窗口模型被 24k/20 条过早压缩打碎 Prompt Cache 前缀。
+		MaxHistory:          0,
+		MaxContextTokens:    0,
+		CompactTriggerRatio: 0.70,
+		CompactTargetRatio:  0.30,
+		PromptCacheTTL:      "1h",
+		MaxRunDuration:      10 * time.Minute,
+		ToolTimeout:         60 * time.Second,
+		ToolMaxRetries:      1,
+		PermissionMode:      PermissionAsk,
+		EnableFileMentions:  true,
 		HTTPClient: &http.Client{
 			Timeout: 120 * time.Second,
 		},
@@ -91,28 +101,32 @@ func New(opts ...Option) (*Agent, error) {
 	}
 
 	ag := &Agent{
-		SystemPrompt:       cfg.SystemPrompt,
-		Model:              cfg.Model,
-		AvailableModels:    availableModels,
-		ApiKey:             cfg.APIKey,
-		BaseUrl:            baseURL,
-		defaultBaseURL:     baseURL,
-		defaultAPIKey:      cfg.APIKey,
-		modelEndpoints:     make(map[string]ModelEndpoint),
-		MaxStep:            cfg.MaxStep,
-		StepExtendSize:     cfg.StepExtendSize,
-		MaxHistory:         cfg.MaxHistory,
-		MaxContextTokens:   cfg.MaxContextTokens,
-		WorkDir:            cfg.WorkDir,
-		EnableFileMentions: cfg.EnableFileMentions,
-		EnablePromptCache:  cfg.EnablePromptCache,
-		TokenBudget:        cfg.TokenBudget,
-		ToolTimeout:        cfg.ToolTimeout,
-		MaxRunDuration:     cfg.MaxRunDuration,
-		ToolMaxRetries:     cfg.ToolMaxRetries,
-		PermissionMode:     cfg.PermissionMode,
-		runMode:            ModeExecute,
-		sessionAllowed:     make(map[string]bool),
+		SystemPrompt:        cfg.SystemPrompt,
+		Model:               cfg.Model,
+		AvailableModels:     availableModels,
+		ApiKey:              cfg.APIKey,
+		BaseUrl:             baseURL,
+		defaultBaseURL:      baseURL,
+		defaultAPIKey:       cfg.APIKey,
+		modelEndpoints:      make(map[string]ModelEndpoint),
+		MaxStep:             cfg.MaxStep,
+		StepExtendSize:      cfg.StepExtendSize,
+		MaxHistory:          cfg.MaxHistory,
+		MaxContextTokens:    cfg.MaxContextTokens,
+		ModelContextWindow:  cfg.ModelContextWindow,
+		CompactTriggerRatio: cfg.CompactTriggerRatio,
+		CompactTargetRatio:  cfg.CompactTargetRatio,
+		WorkDir:             cfg.WorkDir,
+		EnableFileMentions:  cfg.EnableFileMentions,
+		EnablePromptCache:   cfg.EnablePromptCache,
+		PromptCacheTTL:      cfg.PromptCacheTTL,
+		TokenBudget:         cfg.TokenBudget,
+		ToolTimeout:         cfg.ToolTimeout,
+		MaxRunDuration:      cfg.MaxRunDuration,
+		ToolMaxRetries:      cfg.ToolMaxRetries,
+		PermissionMode:      cfg.PermissionMode,
+		runMode:             ModeExecute,
+		sessionAllowed:      make(map[string]bool),
 		Messages: []Message{
 			{
 				Role:    "system",
@@ -248,6 +262,67 @@ func WithPromptCache(enabled bool) Option {
 	}
 }
 
+// WithPromptCacheTTL 设置 Prompt Cache 断点 TTL（"1h" 默认 / "5m" 厂商默认短 TTL）。
+func WithPromptCacheTTL(ttl string) Option {
+	return func(c *Config) error {
+		switch strings.TrimSpace(ttl) {
+		case "", "5m", "1h":
+			c.PromptCacheTTL = strings.TrimSpace(ttl)
+			return nil
+		default:
+			return fmt.Errorf("invalid prompt cache ttl: %q (want 5m or 1h)", ttl)
+		}
+	}
+}
+
+// WithMaxContextTokens 显式设置攒批压缩触发水位（Token），优先于按模型窗口动态计算；
+// <=0 恢复动态计算。目标水位按 CompactTarget/Trigger 比例折算。
+func WithMaxContextTokens(tokens int) Option {
+	return func(c *Config) error {
+		if tokens < 0 {
+			tokens = 0
+		}
+		c.MaxContextTokens = tokens
+		return nil
+	}
+}
+
+// WithMaxHistory 设置历史条数硬上限（<=0 不限条数，由 Token 水位线治理）。
+func WithMaxHistory(n int) Option {
+	return func(c *Config) error {
+		if n < 0 {
+			n = 0
+		}
+		c.MaxHistory = n
+		return nil
+	}
+}
+
+// WithModelContextWindow 显式声明模型上下文窗口（Token），覆盖内置模型族表；
+// 仅在未显式设置 MaxContextTokens 时参与水位计算。
+func WithModelContextWindow(tokens int) Option {
+	return func(c *Config) error {
+		if tokens < 0 {
+			tokens = 0
+		}
+		c.ModelContextWindow = tokens
+		return nil
+	}
+}
+
+// WithCompactionWaterlines 设置攒批压缩触发/目标水位比例（占模型窗口，
+// 默认 0.70 / 0.30；须满足 0 < target < trigger <= 1）。
+func WithCompactionWaterlines(triggerRatio, targetRatio float64) Option {
+	return func(c *Config) error {
+		if triggerRatio <= 0 || triggerRatio > 1 || targetRatio <= 0 || targetRatio >= triggerRatio {
+			return fmt.Errorf("invalid compaction waterlines: trigger=%v target=%v", triggerRatio, targetRatio)
+		}
+		c.CompactTriggerRatio = triggerRatio
+		c.CompactTargetRatio = targetRatio
+		return nil
+	}
+}
+
 // WithStores 注入领域持久化存储束（如 sqlite.Store.Bundle() 或 mem.NewBundle()）。
 func WithStores(bundle store.Bundle) Option {
 	return func(c *Config) error {
@@ -356,6 +431,9 @@ func WithEnv() Option {
 		}
 		if os.Getenv("ENABLE_PROMPT_CACHE") == "1" {
 			c.EnablePromptCache = true
+		}
+		if ttl := strings.TrimSpace(os.Getenv("PROMPT_CACHE_TTL")); ttl == "5m" || ttl == "1h" {
+			c.PromptCacheTTL = ttl
 		}
 		costLimits := CostLimits{
 			SoftLimitUSD: parseEnvFloat("COST_SOFT_LIMIT_USD"),

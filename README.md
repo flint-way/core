@@ -136,7 +136,7 @@ func main() {
 }
 ```
 
-Swap in `provider.NewAnthropic(...)` / `provider.NewGemini(...)` for the other two — all native protocols, driven by eino-ext components. Or skip providers entirely and point `agent.WithEndpoint(baseURL, apiKey)` at any OpenAI-compatible gateway.
+Swap in `provider.NewAnthropic(...)` / `provider.NewGemini(...)` for the other two — all native protocols, all three via built-in thin HTTP adapters — zero vendor SDKs, so adding a model from any of the three protocols costs no SDK bloat. Or skip providers entirely and point `agent.WithEndpoint(baseURL, apiKey)` at any OpenAI-compatible gateway.
 
 Dangerous actions ask you first — approval is just a callback:
 
@@ -204,7 +204,7 @@ The model decomposes decision points, then asks one question at a time: 2–5 op
 | :--- | :--- |
 | `agent` | Runtime shell: run loop, preemption queue, budgets & circuit breakers, DurableRun, middleware, Eino bridge |
 | `agent/events` · `observability` · `policy` · `model` | Event bus, metrics & traces, L0–L3 audit, multi-model failover & cost accounting |
-| `provider` | OpenAI / Anthropic / Gemini drivers (delegating to eino-ext), unified streaming & error taxonomy |
+| `provider` | OpenAI / Anthropic / Gemini thin HTTP adapters (zero vendor SDKs; shared transport, per-vendor protocol sealed in one file each), unified streaming & error taxonomy |
 | `tool` | Tool contract & registry, bidirectional Eino `InvokableTool` adaptation |
 | `mcp` | MCP client: stdio + Streamable HTTP, discovery & calls via eino-ext |
 | `multiagent` | Actor coordination: Coordinator, TaskBoard, Mailbox, RoleSpec, worktree isolation |
@@ -219,7 +219,7 @@ The model decomposes decision points, then asks one question at a time: 2–5 op
 ## Design trade-offs
 
 - **A library, zero host coupling.** The host wires up its own interaction layer; in return one kernel serves CLI, desktop, and web.
-- **Framework for the generic, hand-grown for the distinctive.** The cost is three official SDKs' worth of dependencies — inherent to three native protocols.
+- **Framework for the generic, hand-grown for the distinctive.** The three vendor protocols are thin hand-written HTTP adapters instead of official SDKs: a little protocol upkeep in exchange for a dependency graph with no AWS/Google-auth/gRPC trees and a web wasm that stays lean.
 - **Stable public API first.** Internals can change; host-facing types and signatures stay put, and Eino types don't leak into the main API surface.
 - **Pure Go, no CGO.** Simple cross-compilation and distribution; a few dependencies fall back to stdlib implementations on newer Go, with no functional loss.
 - **Permissive licensing.** core is MIT; dependencies are MIT / Apache / BSD.

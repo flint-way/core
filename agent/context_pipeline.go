@@ -1,11 +1,12 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 const (
@@ -50,7 +51,10 @@ func (a *Agent) fitAndSpillToolResult(callID, toolName, result string) string {
 
 	safeID := sanitizeScratchFilePart(callID)
 	if safeID == "" {
-		safeID = fmt.Sprintf("%d", time.Now().UnixNano())
+		// 无 callID 时用内容哈希命名（确定性幂等）：不用时间戳，
+		// 同一输出重复落盘得到同一路径，落盘提示文本逐字稳定不打碎缓存。
+		sum := sha256.Sum256([]byte(result))
+		safeID = hex.EncodeToString(sum[:6])
 	}
 	safeTool := sanitizeScratchFilePart(toolName)
 	if safeTool == "" {

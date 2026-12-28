@@ -3,7 +3,8 @@ package agent
 // Eino 桥接层：把 core 的特色运行时接到 Eino（CloudWeGo）通用层。
 //
 // 架构定位（refactor/eino）：
-//   - 通用层归 Eino：三家模型驱动（provider 包内部委托 eino-ext）、
+//   - 通用层归 Eino：ReAct 编排与抢占驱动（见下）；三家模型驱动是
+//     provider 包的自研薄 HTTP 适配层（零厂商 SDK），经本文件桥接；
 //     MCP 工具发现/调用（mcp 包经 eino-ext tool/mcp）、工具定义与调用
 //     适配（tool 包）、ReAct 编排组件（adk.ChatModelAgent）、
 //     抢占驱动（adk.TurnLoop WithPreempt）。
@@ -69,7 +70,7 @@ func (m *einoProviderModel) WithTools(tools []*schema.ToolInfo) (einomodel.ToolC
 }
 
 func (m *einoProviderModel) toRequest(input []*schema.Message) *provider.Request {
-	req := &provider.Request{Model: m.model}
+	req := provider.NewRequest(m.model) // HistoryCacheIndex=-1：Eino 桥不打滚动断点
 	for _, msg := range input {
 		if msg.Role == schema.System {
 			req.SystemBlocks = append(req.SystemBlocks, provider.SystemBlock{Text: msg.Content})
@@ -82,6 +83,8 @@ func (m *einoProviderModel) toRequest(input []*schema.Message) *provider.Request
 			req.Tools = append(req.Tools, def)
 		}
 	}
+	// 工具顺序固定，与注册/传入顺序无关，保证前缀逐字稳定。
+	sort.SliceStable(req.Tools, func(i, j int) bool { return req.Tools[i].Name < req.Tools[j].Name })
 	return req
 }
 

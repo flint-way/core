@@ -80,8 +80,13 @@ func TestMetricsPromptCacheParsingAndHitRate(t *testing.T) {
 	if snap.CacheCreationTokens != 200 {
 		t.Fatalf("expected 200 cache creation tokens, got %d", snap.CacheCreationTokens)
 	}
-	if math.Abs(snap.CacheHitRate-0.7) > 1e-6 {
-		t.Fatalf("expected cache hit rate 0.7, got %f", snap.CacheHitRate)
+	// 总输入口径：OpenAI prompt 已含 cached（1000）；Anthropic prompt 不含
+	// cache_read/cache_creation（1000+600+200=1800）。命中率=1400/2800=0.5。
+	if math.Abs(snap.CacheHitRate-0.5) > 1e-6 {
+		t.Fatalf("expected cache hit rate 0.5, got %f", snap.CacheHitRate)
+	}
+	if math.Abs(snap.LastCacheHitRate-600.0/1800.0) > 1e-6 {
+		t.Fatalf("expected last-round hit rate %f, got %f", 600.0/1800.0, snap.LastCacheHitRate)
 	}
 }
 
