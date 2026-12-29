@@ -456,6 +456,9 @@ type anthropicStreamEvent struct {
 		Thinking    string `json:"thinking"`
 		Signature   string `json:"signature"`
 		PartialJSON string `json:"partial_json"`
+		// StopReason 仅 message_delta 携带（max_tokens=输出上限
+		// 截断），此前被丢弃导致半截回复被当正常完成。
+		StopReason string `json:"stop_reason"`
 	} `json:"delta"`
 	Usage *anthropicUsageWire `json:"usage"`
 	Error *anthropicErrorWire `json:"error"`
@@ -504,9 +507,16 @@ func (d *anthropicStreamDecoder) pull() ([]*StreamEvent, error) {
 	case "content_block_delta":
 		return d.blockDelta(&ev), nil
 	case "message_delta":
+		var events []*StreamEvent
 		if ev.Usage != nil {
-			return []*StreamEvent{d.usageEvent(ev.Usage)}, nil
+			events = append(events, d.usageEvent(ev.Usage))
 		}
+		if ev.Delta != nil {
+			if fr := NormalizeFinishReason(ev.Delta.StopReason); fr != "" {
+				events = append(events, &StreamEvent{Type: EventDone, FinishReason: fr})
+			}
+		}
+		return events, nil
 	case "message_stop":
 		return nil, io.EOF
 	case "error":

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/charmbracelet/log"
 	"runtime/debug"
@@ -139,6 +140,45 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 		}
 	}()
 
+	// 出口队列检查：无论从哪个出口结束（模型错误、步数/时长/
+	// 死循环软着陆、中断、token/美元预算、panic 恢复、正常完成
+	// 时的竞态入队），只要队列里还剩未消费的排队输入（尤其
+	// followup），就随 queue_deferred 事件回吐全部剩余项，
+	// 绝不静默丢弃。项仍留在队列里，上层可在 run_state 变
+	// idle 后自动开下一轮续跑。注册顺序保证本 defer 在 panic
+	// 恢复之后、run_finished 记录之前执行。
+	defer func() {
+		items := a.ListQueuedInputs()
+		if len(items) == 0 {
+			return
+		}
+		reason := stopReason
+		errText := ""
+		if finalErr != nil {
+			errText = finalErr.Error()
+			if IsInterrupted(finalErr) {
+				reason = "interrupted"
+			} else {
+				reason = "model_error"
+				var me *ModelError
+				if !errors.As(finalErr, &me) {
+					reason = "error"
+				}
+			}
+		}
+		a.emitEvent(EventQueueDeferred, QueueDeferredEventData{
+			RunID:  a.GetRunStatus().RunID,
+			Reason: reason,
+			Error:  errText,
+			Items:  items,
+		})
+		a.RecordTrace(TraceEvent{
+			Type:   "queue_deferred",
+			Status: reason,
+			Detail: fmt.Sprintf("queued=%d", len(items)),
+		})
+	}()
+
 	defer func() {
 		if r := recover(); r != nil {
 			stack := string(debug.Stack())
@@ -213,6 +253,7 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 	if unlimited {
 		maxSteps = 0
 	}
+	initialMaxSteps := maxSteps
 	lastFP := ""
 	repeatCount := 0
 	var recentFPs []string
@@ -229,7 +270,41 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 		}
 		maxSteps += delta
 	}
+	// followUpBudget 排队 followup 是用户排的新一轮任务，给它
+	// 一整轮步数预算而不是 1 步（1 步连工具调用+作答都走不完，
+	// 会立刻再次软着陆把 followup 变相丢弃）。
+	followUpBudget := func() int {
+		if initialMaxSteps > 0 {
+			return initialMaxSteps
+		}
+		return 1
+	}
+	// resetTurnState 软着陆后续跑新一轮（followup/抢占/插话在
+	// 软着陆期间到达）前重置本轮状态：步数与时长预算按新一轮
+	// 重新计，死循环计数清零。token/美元预算是会话级累计，
+	// 不重置。full 输出累积保留（与 followup 正常续跑一致）。
+	resetTurnState := func() {
+		runStart = time.Now()
+		if !unlimited {
+			maxSteps = initialMaxSteps
+		}
+		lastFP = ""
+		repeatCount = 0
+		recentFPs = nil
+		consecutiveErrRounds = 0
+		doomStrikes = 0
+		nearLimitWarned = false
+		durationExceeded = false
+		doomLoopExceeded = false
+		actualSteps = 0
+		stopReason = "completed"
+	}
 
+	// nextTurn 是软着陆后续跑的回跳点：步数耗尽/死循环/超时
+	// 软着陆完成（或被抢占/插话打断）后，若队列里还有
+	// followup 或抢占/插话项，注入后跳回主循环按新一轮续跑，
+	// 而不是结束 Run 把排队消息丢在队列里。
+nextTurn:
 	for i := 0; unlimited || i < maxSteps; i++ {
 		if runCtx.Err() != nil {
 			stopReason = "interrupted"
@@ -266,17 +341,7 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 			for _, q := range queued {
 				injectOne(q)
 			}
-			newMsg := ""
-			if len(queued) > 0 {
-				newMsg = queued[0].Message
-			}
-			a.emitEvent(EventPreempt, PreemptEventData{
-				RunID:             a.GetRunStatus().RunID,
-				Step:              i + 1,
-				NewMessage:        newMsg,
-				DiscardedPartial:  false,
-				ClearedQueueCount: cleared,
-			})
+			a.emitPreempt(i+1, queued, false, cleared)
 			extendBudget(len(queued))
 		} else if a.consumeSteerPending() {
 			n := injectByModes(InputModeSteer, InputModeInject)
@@ -367,17 +432,7 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 				for _, q := range queued {
 					injectOne(q)
 				}
-				newMsg := ""
-				if len(queued) > 0 {
-					newMsg = queued[0].Message
-				}
-				a.emitEvent(EventPreempt, PreemptEventData{
-					RunID:             a.GetRunStatus().RunID,
-					Step:              i + 1,
-					NewMessage:        newMsg,
-					DiscardedPartial:  policy.DiscardPartial,
-					ClearedQueueCount: cleared,
-				})
+				a.emitPreempt(i+1, queued, policy.DiscardPartial, cleared)
 				if len(queued) == 0 {
 					extendBudget(1)
 				} else {
@@ -436,8 +491,11 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 			}
 
 			log.Error("大模型请求失败", "step", i+1, "err", err)
-			// 分类错误原样上抛（连接/超时/401/429/5xx/空响应…），
+			// 分类错误原样上抛（连接/超时/401/429/5xx/空响应/截断…），
 			// 上层据 Category 出人话错误卡，绝不吞成空白成功。
+			// 排队 followup 不在此自动续跑（模型刚失败，续跑大概率
+			// 同样失败且会把原错误埋掉）：由出口队列检查随
+			// queue_deferred 事件回吐并保留在队列里。
 			return full.String(), asModelError(err)
 		}
 
@@ -460,17 +518,7 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 				for _, q := range queued {
 					injectOne(q)
 				}
-				newMsg := ""
-				if len(queued) > 0 {
-					newMsg = queued[0].Message
-				}
-				a.emitEvent(EventPreempt, PreemptEventData{
-					RunID:             a.GetRunStatus().RunID,
-					Step:              i + 1,
-					NewMessage:        newMsg,
-					DiscardedPartial:  policy.DiscardPartial,
-					ClearedQueueCount: cleared,
-				})
+				a.emitPreempt(i+1, queued, policy.DiscardPartial, cleared)
 				extendBudget(max(1, len(queued)))
 				recentFPs = nil
 				consecutiveErrRounds = 0
@@ -487,7 +535,7 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 			}
 			if next, ok := a.popNextFollowUp(); ok {
 				injectOne(next)
-				extendBudget(1)
+				extendBudget(followUpBudget())
 				if full.Len() > 0 && onChunk != nil {
 					onChunk("\n\n")
 					full.WriteString("\n\n")
@@ -527,17 +575,7 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 			for _, q := range queued {
 				injectOne(q)
 			}
-			newMsg := ""
-			if len(queued) > 0 {
-				newMsg = queued[0].Message
-			}
-			a.emitEvent(EventPreempt, PreemptEventData{
-				RunID:             a.GetRunStatus().RunID,
-				Step:              i + 1,
-				NewMessage:        newMsg,
-				DiscardedPartial:  policy.DiscardPartial,
-				ClearedQueueCount: cleared,
-			})
+			a.emitPreempt(i+1, queued, policy.DiscardPartial, cleared)
 			extendBudget(max(1, len(queued)))
 			repeatCount = 0
 			lastFP = ""
@@ -586,17 +624,7 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 			for _, q := range queued {
 				injectOne(q)
 			}
-			newMsg := ""
-			if len(queued) > 0 {
-				newMsg = queued[0].Message
-			}
-			a.emitEvent(EventPreempt, PreemptEventData{
-				RunID:             a.GetRunStatus().RunID,
-				Step:              i + 1,
-				NewMessage:        newMsg,
-				DiscardedPartial:  policy.DiscardPartial,
-				ClearedQueueCount: cleared,
-			})
+			a.emitPreempt(i+1, queued, policy.DiscardPartial, cleared)
 			_ = a.saveMessages()
 			extendBudget(max(1, len(queued)))
 			repeatCount = 0
@@ -740,6 +768,7 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 		stopReason = "max_step_wrapup"
 		log.Warn("达到步数上限，触发无工具软着陆总结", "max_steps", maxSteps)
 	}
+	wrapPromptIdx := len(a.Messages)
 	a.Messages = append(a.Messages, Message{
 		Role:    "system",
 		Message: wrapPrompt,
@@ -753,26 +782,131 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 		actualSteps = maxSteps
 	}
 	a.setRunPhase(RunPhaseThinking, actualSteps, maxSteps, nil)
-	wrapReply, wrapErr := a.sendMessageStreamNoTools(runCtx, func(chunk string) {
+	// 软着陆纳入 step 取消域：此前直接用 runCtx，抢占/插话在
+	// 总结生成期间无法打断（stepCancel 已释放），新指令只能等
+	// 总结跑完甚至被丢弃。现在与普通 step 一样 beginStep，
+	// Preempt/Steer 立即取消总结流并转向新指令续跑。
+	wrapCtx, finishWrapStep := a.beginStep(runCtx)
+	wrapReply, wrapErr := a.sendMessageStreamNoTools(wrapCtx, func(chunk string) {
 		full.WriteString(chunk)
 		if onChunk != nil {
 			onChunk(chunk)
 		}
 	})
+	finishWrapStep()
+	// 软着陆提示只对总结请求有效：总结结束（或被打断）后从
+	// 历史移除，否则「不要再调用任何工具」会污染续跑的
+	// followup/抢占轮次乃至下一轮对话。总结正文保留。
+	if wrapPromptIdx >= 0 && wrapPromptIdx < len(a.Messages) &&
+		a.Messages[wrapPromptIdx].Role == "system" &&
+		a.Messages[wrapPromptIdx].Message == wrapPrompt {
+		a.Messages = append(a.Messages[:wrapPromptIdx], a.Messages[wrapPromptIdx+1:]...)
+		_ = a.saveMessages()
+	}
+
+	// 软着陆期间（或刚结束时）到达的抢占：按策略处理半截总结，
+	// drain 全部混排项注入后按新一轮续跑。
+	if preempted, cleared := a.consumePreemptPending(); preempted && runCtx.Err() == nil {
+		policy := a.GetMasterModePolicy()
+		if policy.DiscardPartial {
+			full.Reset()
+		} else if wrapReply != nil && strings.TrimSpace(wrapReply.Message) != "" {
+			partial := *wrapReply
+			partial.ToolCalls = nil
+			if wrapErr != nil {
+				partial.Message += "\n[已打断]"
+			}
+			a.Messages = append(a.Messages, partial)
+			_ = a.saveMessages()
+			if onChunk != nil {
+				onChunk("\n\n")
+				full.WriteString("\n\n")
+			}
+		}
+		queued := a.drainQueuedByModes(InputModePreempt, InputModeSteer, InputModeInject)
+		for _, q := range queued {
+			injectOne(q)
+		}
+		a.emitPreempt(actualSteps, queued, policy.DiscardPartial, cleared)
+		resetTurnState()
+		goto nextTurn
+	}
+	// 软着陆期间到达的插话：保留已生成的总结（半截标注），
+	// 注入插话后按新一轮续跑。
+	if a.consumeSteerPending() && runCtx.Err() == nil {
+		if wrapReply != nil && strings.TrimSpace(wrapReply.Message) != "" {
+			partial := *wrapReply
+			partial.ToolCalls = nil
+			if wrapErr != nil {
+				partial.Message += "\n[已转向处理新指示]"
+			}
+			a.Messages = append(a.Messages, partial)
+			_ = a.saveMessages()
+		}
+		if n := injectByModes(InputModeSteer, InputModeInject); n > 0 {
+			if full.Len() > 0 && onChunk != nil {
+				onChunk("\n\n")
+				full.WriteString("\n\n")
+			}
+			resetTurnState()
+			goto nextTurn
+		}
+		// 插话项已被用户撤回：落回下面的正常软着陆出口。
+	}
 	if wrapErr == nil && wrapReply != nil && strings.TrimSpace(wrapReply.Message) != "" {
 		wrapReply.ToolCalls = nil
 		a.Messages = append(a.Messages, *wrapReply)
 		_ = a.saveMessages()
+		// 软着陆期间排队的 inject/followup 不能随 Run 结束被
+		// 丢弃：注入后按新一轮续跑（步数/时长预算重新计）。
+		if n := injectByModes(InputModePreempt, InputModeSteer, InputModeInject); n > 0 {
+			if onChunk != nil {
+				onChunk("\n\n")
+				full.WriteString("\n\n")
+			}
+			resetTurnState()
+			goto nextTurn
+		}
+		if next, ok := a.popNextFollowUp(); ok {
+			injectOne(next)
+			if onChunk != nil {
+				onChunk("\n\n")
+				full.WriteString("\n\n")
+			}
+			resetTurnState()
+			goto nextTurn
+		}
 		if onChunk != nil {
 			return full.String(), nil
 		}
 		return wrapReply.Message, nil
 	}
 	if wrapErr != nil {
-		// 软着陆总结本身失败（连接/限流/空响应…）：保留分类错误上抛，
-		// 不要压成「超出循环次数上限」把真因吞掉。
+		if runCtx.Err() != nil {
+			// 软着陆期间被硬中断：与主循环一致返回 ErrInterrupted。
+			return "", a.wrapInterruptError(runCtx.Err())
+		}
+		if errors.Is(wrapErr, context.Canceled) {
+			// step 域软取消但抢占/插话项已被撤回：继续当前任务，
+			// 不把软取消误报成模型错误。
+			resetTurnState()
+			goto nextTurn
+		}
+		// 软着陆总结本身失败（连接/限流/空响应/截断…）：保留分类
+		// 错误上抛，不要压成「超出循环次数上限」把真因吞掉。
+		// 排队 followup 由出口队列检查回吐并保留，不自动续跑。
 		log.Error("软着陆总结请求失败", "err", wrapErr)
 		return full.String(), asModelError(wrapErr)
+	}
+	// 软着陆总结为空：排队项仍先续跑，没有才报步数/熔断错误。
+	if n := injectByModes(InputModePreempt, InputModeSteer, InputModeInject); n > 0 {
+		resetTurnState()
+		goto nextTurn
+	}
+	if next, ok := a.popNextFollowUp(); ok {
+		injectOne(next)
+		resetTurnState()
+		goto nextTurn
 	}
 	if doomLoopExceeded {
 		return "", fmt.Errorf("检测到连续工具循环未收敛，已触发安全熔断")

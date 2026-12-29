@@ -112,7 +112,8 @@ func (p *OpenAIProvider) Complete(ctx context.Context, req *Request) (*Response,
 	}
 	var parsed struct {
 		Choices []struct {
-			Message openAIMessageWire `json:"message"`
+			Message      openAIMessageWire `json:"message"`
+			FinishReason string            `json:"finish_reason"`
 		} `json:"choices"`
 		Usage *openAIUsageWire `json:"usage"`
 		Error *openAIErrorWire `json:"error"`
@@ -126,6 +127,7 @@ func (p *OpenAIProvider) Complete(ctx context.Context, req *Request) (*Response,
 	}
 	out := &Response{Message: types.Message{Role: "assistant"}}
 	if len(parsed.Choices) > 0 {
+		out.FinishReason = NormalizeFinishReason(parsed.Choices[0].FinishReason)
 		msg := parsed.Choices[0].Message
 		out.Message.Message = msg.Content.text()
 		out.Message.Reasoning = msg.reasoning()
@@ -424,6 +426,9 @@ type openAIChunkWire struct {
 		Delta openAIMessageWire `json:"delta"`
 		// 个别网关非流式形状混在流里：message 代替 delta。
 		Message *openAIMessageWire `json:"message"`
+		// finish_reason 在最后一帧给出（length=输出上限截断），
+		// 此前被丢弃导致半截回复被当正常完成。
+		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *openAIUsageWire `json:"usage"`
 	Error *openAIErrorWire `json:"error"`
@@ -490,6 +495,11 @@ func (d *openAIStreamDecoder) pull() ([]*StreamEvent, error) {
 		mergeUsageSnapshot(&d.usage, chunk.Usage.toUsage())
 		u := d.usage
 		events = append(events, &StreamEvent{Type: EventUsage, Usage: &u})
+	}
+	if len(chunk.Choices) > 0 && chunk.Choices[0].FinishReason != nil {
+		if fr := NormalizeFinishReason(*chunk.Choices[0].FinishReason); fr != "" {
+			events = append(events, &StreamEvent{Type: EventDone, FinishReason: fr})
+		}
 	}
 	return events, nil
 }

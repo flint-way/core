@@ -631,6 +631,14 @@ func (d *geminiStreamDecoder) pull() ([]*StreamEvent, error) {
 		u := d.usage
 		events = append(events, &StreamEvent{Type: EventUsage, Usage: &u})
 	}
+	// finishReason 在最后一帧给出（MAX_TOKENS=输出上限截断），
+	// 此前解析了却没上抛，半截回复被当正常完成。放在 emitted
+	// 判定之后：只有结束原因、没有任何内容时不算已产出内容。
+	if len(chunk.Candidates) > 0 {
+		if fr := NormalizeFinishReason(chunk.Candidates[0].FinishReason); fr != "" {
+			events = append(events, &StreamEvent{Type: EventDone, FinishReason: fr})
+		}
+	}
 	return events, nil
 }
 

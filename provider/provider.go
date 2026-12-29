@@ -107,6 +107,44 @@ type ToolCallDelta struct {
 	Arguments string
 }
 
+// 归一化后的生成结束原因（StreamEvent.FinishReason /
+// Response.FinishReason 的取值口径，跨厂商契约，不要随意改名）：
+// OpenAI finish_reason、Anthropic stop_reason、Gemini finishReason
+// 都映射到这组值，未知厂商值小写原样透传。
+const (
+	FinishReasonStop          = "stop"           // 正常结束（stop / end_turn / STOP…）
+	FinishReasonLength        = "length"         // 输出上限截断（length / max_tokens / MAX_TOKENS）
+	FinishReasonToolCalls     = "tool_calls"     // 工具调用结束（tool_calls / tool_use）
+	FinishReasonContentFilter = "content_filter" // 安全拦截（content_filter / SAFETY / refusal…）
+)
+
+// NormalizeFinishReason 把厂商原始结束原因映射为归一化口径；
+// 空输入返回空。截断判定只认 FinishReasonLength，避免上层
+// 各自维护一份厂商字符串表漏掉某家。
+func NormalizeFinishReason(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return ""
+	case "length", "max_tokens", "max_output_tokens", "max_completion_tokens":
+		return FinishReasonLength
+	case "stop", "end_turn", "stop_sequence", "eos":
+		return FinishReasonStop
+	case "tool_calls", "tool_use", "function_call":
+		return FinishReasonToolCalls
+	case "content_filter", "safety", "recitation", "blocklist",
+		"prohibited_content", "spii", "refusal", "blocked":
+		return FinishReasonContentFilter
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+// IsTruncationFinishReason 判断结束原因（归一化值或厂商原始值）
+// 是否为输出上限截断。
+func IsTruncationFinishReason(reason string) bool {
+	return NormalizeFinishReason(reason) == FinishReasonLength
+}
+
 // StreamEvent 表示统一流式增量事件。
 type StreamEvent struct {
 	Type         EventType
@@ -115,6 +153,10 @@ type StreamEvent struct {
 	ReasoningSig string
 	ToolCall     *ToolCallDelta
 	Usage        *Usage
+	// FinishReason 仅 EventDone 事件携带：归一化结束原因。
+	// 截断（FinishReasonLength）时正文/工具参数可能不完整，
+	// 上层必须显式报错，不得当正常完成。
+	FinishReason string
 }
 
 // Usage 记录单次调用的 Token 消耗与缓存命中统计。
@@ -130,6 +172,14 @@ type Usage struct {
 type Response struct {
 	Message types.Message
 	Usage   Usage
+	// FinishReason 归一化结束原因（见 FinishReason* 常量），
+	// 厂商未给出时为空。截断时 Message 是不完整半截。
+	FinishReason string
+}
+
+// Truncated 报告本次生成是否因输出上限被截断。
+func (r *Response) Truncated() bool {
+	return r != nil && IsTruncationFinishReason(r.FinishReason)
 }
 
 // EmbedRequest 描述文本向量化请求。
@@ -222,6 +272,7 @@ func CollectStream(st Stream) (*Response, error) {
 	var sigBuf strings.Builder
 	toolMap := make(map[int]*types.ToolCall)
 	var usage Usage
+	finishReason := ""
 
 	for {
 		ev, err := st.Next()
@@ -262,6 +313,10 @@ func CollectStream(st Stream) (*Response, error) {
 			if ev.Usage != nil {
 				usage = *ev.Usage
 			}
+		case EventDone:
+			if ev.FinishReason != "" {
+				finishReason = NormalizeFinishReason(ev.FinishReason)
+			}
 		}
 	}
 
@@ -287,7 +342,8 @@ func CollectStream(st Stream) (*Response, error) {
 			ReasoningSig: sigBuf.String(),
 			ToolCalls:    toolCalls,
 		},
-		Usage: usage,
+		Usage:        usage,
+		FinishReason: finishReason,
 	}, nil
 }
 

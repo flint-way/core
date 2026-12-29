@@ -571,7 +571,9 @@ func isFailoverEligible(err error) bool {
 	var me *ModelError
 	if errors.As(err, &me) {
 		switch me.Category {
-		case ModelErrRateLimit, ModelErrServer, ModelErrQuota, ModelErrNotFound, ModelErrConnection, ModelErrEmptyResponse:
+		case ModelErrRateLimit, ModelErrServer, ModelErrQuota, ModelErrNotFound, ModelErrConnection, ModelErrEmptyResponse, ModelErrTruncated:
+			// 截断换输出上限更大的模型才有意义；已流出半截文本时
+			// 上层 emitted 判定会拦住 failover，不会重复输出。
 			return true
 		default:
 			return false
@@ -971,6 +973,7 @@ func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provid
 	var reasonBuf strings.Builder
 	var sigBuf strings.Builder
 	toolMap := make(map[int]*ToolCall)
+	finishReason := ""
 
 	for {
 		ev, err := st.Next()
@@ -1037,6 +1040,10 @@ func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provid
 				usage.CacheReadInputTokens = ev.Usage.CachedTokens
 				usage.CacheCreationInputTokens = ev.Usage.CacheCreationTokens
 			}
+		case provider.EventDone:
+			if ev.FinishReason != "" {
+				finishReason = provider.NormalizeFinishReason(ev.FinishReason)
+			}
 		}
 	}
 
@@ -1049,6 +1056,29 @@ func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provid
 			hasToolCall = true
 			break
 		}
+	}
+	// 输出上限截断绝不静默成功：finish_reason=length/max_tokens/
+	// MAX_TOKENS 时正文或工具参数是半截。保留已流出的半截文本供
+	// 前端在错误卡上方展示，工具调用一律不执行（参数可能被截）。
+	if provider.IsTruncationFinishReason(finishReason) {
+		var partialCalls []ToolCall
+		if len(toolMap) > 0 {
+			indices := make([]int, 0, len(toolMap))
+			for idx := range toolMap {
+				indices = append(indices, idx)
+			}
+			sort.Ints(indices)
+			for _, idx := range indices {
+				partialCalls = append(partialCalls, *toolMap[idx])
+			}
+		}
+		return &Message{
+			Role:         "assistant",
+			Message:      textBuf.String(),
+			Reasoning:    reasonBuf.String(),
+			ReasoningSig: sigBuf.String(),
+			ToolCalls:    partialCalls,
+		}, usage, emitted, truncatedResponseError(finishReason, hasToolCall)
 	}
 	if strings.TrimSpace(textBuf.String()) == "" && !hasToolCall {
 		detail := "模型流已结束，但没有返回文本，也没有发起工具调用"

@@ -28,6 +28,10 @@ const (
 	EventTodo          EventType = "todo"
 	EventSchedule      EventType = "schedule"
 	EventPreempt       EventType = "preempt"
+	// EventQueueDeferred 本轮 Run 结束时队列里仍有未消费的排队
+	// 输入（followup 等）：随事件回吐全部剩余项，上层据此决定
+	// 是否自动开启下一轮，绝不让排队消息静默消失。
+	EventQueueDeferred EventType = "queue_deferred"
 )
 
 // RetryEventData 携带同模型请求重试事件的负载。

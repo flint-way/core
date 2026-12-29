@@ -27,6 +27,7 @@ const (
 	ModelErrServer        ModelErrorCategory = "server"         // 5xx 上游不可用
 	ModelErrBadRequest    ModelErrorCategory = "bad_request"    // 400 参数/附件格式不被支持
 	ModelErrEmptyResponse ModelErrorCategory = "empty_response" // 流正常结束但无内容无工具调用
+	ModelErrTruncated     ModelErrorCategory = "truncated"      // 输出上限截断（finish_reason=length/max_tokens/MAX_TOKENS），正文/工具参数不完整
 	ModelErrCanceled      ModelErrorCategory = "canceled"       // 用户/上下文取消
 	ModelErrUnknown       ModelErrorCategory = "unknown"
 )
@@ -95,6 +96,8 @@ func ModelErrorTitle(cat ModelErrorCategory, statusCode int) string {
 		return "请求不被当前模型支持（400）"
 	case ModelErrEmptyResponse:
 		return "模型没有返回内容"
+	case ModelErrTruncated:
+		return "模型输出被截断"
 	case ModelErrCanceled:
 		return "已停止生成"
 	default:
@@ -128,6 +131,8 @@ func ModelErrorSuggestion(cat ModelErrorCategory) string {
 		return "调整输入或附件格式后重试，或换一个支持该输入的模型。"
 	case ModelErrEmptyResponse:
 		return "模型这次没有产出任何内容，直接重试原任务即可；反复出现可切换模型。"
+	case ModelErrTruncated:
+		return "输出达到模型单次上限被截断，已生成部分不完整；可让模型分段续写、缩短要求，或换输出上限更大的模型。"
 	case ModelErrCanceled:
 		return "需要时点重试即可继续原任务。"
 	default:
@@ -215,6 +220,25 @@ func emptyResponseError(detail string) *ModelError {
 		Message:   "模型没有返回内容",
 		Detail:    detail,
 		Retryable: true,
+	}
+}
+
+// truncatedResponseError 生成被输出上限截断（finish_reason 为
+// length / max_tokens / MAX_TOKENS，归一化口径见 provider）：
+// 正文或工具参数是半截，绝不能当正常完成——尤其截断的工具调用
+// 参数可能被误执行。Retryable=false：原样重发大概率再次截断且
+// 会重复流出已展示的半截文本；换模型（failover）才有意义。
+func truncatedResponseError(finishReason string, hasToolCall bool) *ModelError {
+	detail := "模型输出达到单次上限被截断（finish_reason=" + finishReason + "），已生成部分不完整"
+	if hasToolCall {
+		detail = "模型工具调用生成到一半被输出上限截断（finish_reason=" + finishReason + "），参数不完整，未执行该工具"
+	}
+	return &ModelError{
+		Category:  ModelErrTruncated,
+		Code:      finishReason,
+		Message:   "模型输出被截断",
+		Detail:    detail,
+		Retryable: false,
 	}
 }
 
