@@ -510,13 +510,14 @@ func (d *anthropicStreamDecoder) pull() ([]*StreamEvent, error) {
 	case "message_stop":
 		return nil, io.EOF
 	case "error":
-		// 流已建立（HTTP 200）后中途报错：无状态码可用，
-		// 与此前驱动一致按 502 分类（可重试、可 failover）。
+		// 流已建立（HTTP 200）后中途报错：按 error.type 还原状态
+		// （rate_limit_error->429、authentication_error->401…），
+		// 识别不了才按 502 分类，不把分类压没。
 		code, msg := "", ""
 		if ev.Error != nil {
 			code, msg = ev.Error.Type, ev.Error.Message
 		}
-		return nil, classifyHTTPStatus("anthropic", http.StatusBadGateway, code,
+		return nil, classifyHTTPStatus("anthropic", statusFromErrorCode(code, http.StatusBadGateway), code,
 			sanitizeErrorMessage(msg, d.apiKey))
 	}
 	// ping、content_block_stop 及未知事件：忽略，向前兼容新事件类型。

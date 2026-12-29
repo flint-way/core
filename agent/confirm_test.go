@@ -55,7 +55,9 @@ func (s *scriptedLLM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	if n > len(s.rounds) {
-		w.Write([]byte("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+		// 脚本耗尽后的收尾轮：给一句正文。空 delta 收尾现在按
+		// empty_response 报错（禁止静默空白），夹具不能再靠它结束。
+		w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
 		return
 	}
 	w.Write([]byte(s.rounds[n-1]))

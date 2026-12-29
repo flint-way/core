@@ -605,12 +605,13 @@ func (p *OpenAIProvider) parseError(status int, raw []byte, appendRaw bool) erro
 }
 
 // streamError 处理流建立后（HTTP 200）中途到达的 error 对象：
-// 无状态码可用，按 502 分类（可重试、可 failover），
-// 与 Anthropic 适配器的中途错误口径一致。
+// 优先按错误码还原状态（429 限流/401 鉴权…），识别不了才按
+// 502 分类（可重试、可 failover），不把分类一律压没。
 func (p *OpenAIProvider) streamError(e *openAIErrorWire) error {
 	msg := sanitizeErrorMessage(e.Message, p.apiKey)
+	status := statusFromErrorCode(e.codeString(), http.StatusBadGateway)
 	if msg == "" {
-		msg = http.StatusText(http.StatusBadGateway)
+		msg = http.StatusText(status)
 	}
-	return classifyHTTPStatus(p.name, http.StatusBadGateway, e.codeString(), msg)
+	return classifyHTTPStatus(p.name, status, e.codeString(), msg)
 }

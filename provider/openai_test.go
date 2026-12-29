@@ -129,7 +129,7 @@ func TestOpenAIGatewayQuirks(t *testing.T) {
 	}
 }
 
-// 错误分类：HTTP 错误带数字 code + 原始体附带；流中途 error 按 502。
+// 错误分类：HTTP 错误带数字 code + 原始体附带；流中途 error 按错误码还原状态（overloaded->503）。
 func TestOpenAIErrorClassification(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -166,7 +166,7 @@ func TestOpenAIErrorClassification(t *testing.T) {
 		t.Fatalf("Stream failed: %v", err)
 	}
 	_, err = CollectStream(st)
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != 502 || apiErr.Code != "overloaded" || !apiErr.Retryable {
-		t.Fatalf("expected mid-stream 502 APIError, got %v", err)
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 503 || apiErr.Code != "overloaded" || !apiErr.Retryable {
+		t.Fatalf("expected mid-stream 503 APIError, got %v", err)
 	}
 }

@@ -230,8 +230,8 @@ func TestAnthropicErrorClassification(t *testing.T) {
 	}
 }
 
-// TestAnthropicStreamErrorEventAndDone 验证流中途 error 事件按 502
-// 分类，以及正常流的 EventDone -> io.EOF 结束语义。
+// TestAnthropicStreamErrorEventAndDone 验证流中途 error 事件按
+// error.type 还原分类（overloaded_error->503），以及正常流的 EventDone -> io.EOF 结束语义。
 func TestAnthropicStreamErrorEventAndDone(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -254,7 +254,7 @@ func TestAnthropicStreamErrorEventAndDone(t *testing.T) {
 	}
 	_, err = st.Next()
 	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != 502 || !apiErr.Retryable || !apiErr.Failover ||
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 503 || !apiErr.Retryable || !apiErr.Failover ||
 		apiErr.Code != "overloaded_error" {
 		t.Fatalf("stream error event mishandled: %v", err)
 	}

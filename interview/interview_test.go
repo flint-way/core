@@ -216,3 +216,61 @@ func TestPlannerDecomposeAndPersistence(t *testing.T) {
 		t.Fatal("deleted session should not load")
 	}
 }
+
+func TestAssessmentNormalize(t *testing.T) {
+	// interview 但无有效决策点 -> direct，不凑模板题
+	a := &Assessment{Decision: DecisionInterview, Points: []DecisionPoint{{ID: "", Question: "?"}}}
+	a.Normalize()
+	if a.Decision != DecisionDirect || a.Points != nil {
+		t.Fatalf("empty points should degrade direct: %+v", a)
+	}
+	// 去重 + 截断到上限 + 按重要性排序
+	pts := make([]DecisionPoint, 0, 8)
+	for i := 0; i < 7; i++ {
+		pts = append(pts, DecisionPoint{ID: string(rune('a' + i)), Question: "q", Importance: i})
+	}
+	pts = append(pts, DecisionPoint{ID: "a", Question: "dup", Importance: 99})
+	a = &Assessment{Decision: DecisionInterview, Points: pts}
+	a.Normalize()
+	if a.Decision != DecisionInterview || len(a.Points) != MaxAssessQuestions {
+		t.Fatalf("want %d points: %+v", MaxAssessQuestions, a)
+	}
+	if a.Points[0].Importance < a.Points[len(a.Points)-1].Importance {
+		t.Fatalf("points not sorted by importance: %+v", a.Points)
+	}
+	// 非法 decision -> direct
+	a = &Assessment{Decision: "maybe", Points: pts}
+	a.Normalize()
+	if a.Decision != DecisionDirect {
+		t.Fatalf("invalid decision should be direct: %+v", a)
+	}
+}
+
+func TestMakePlanFailureRevertsStage(t *testing.T) {
+	ctx := context.Background()
+	fail := true
+	s := NewSession("s-plan", "做个记账工具", samplePoints()[:1], Config{
+		Planner: PlannerFuncs{OnMakePlan: func(context.Context, *RequirementSheet) (*Plan, error) {
+			if fail {
+				return nil, context.DeadlineExceeded
+			}
+			return &Plan{Goal: "记账", Steps: []Step{{Title: "实现"}}}, nil
+		}},
+	})
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.JustDoIt(ctx); err == nil {
+		t.Fatal("plan failure should error, not template plan")
+	}
+	if s.Stage != StageQuestioning {
+		t.Fatalf("stage should revert to questioning for retry, got %s", s.Stage)
+	}
+	fail = false
+	if err := s.JustDoIt(ctx); err != nil {
+		t.Fatalf("retry should succeed: %v", err)
+	}
+	if s.Stage != StageConfirming || s.Plan == nil {
+		t.Fatalf("want confirming with plan: stage=%s plan=%+v", s.Stage, s.Plan)
+	}
+}

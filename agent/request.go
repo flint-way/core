@@ -358,6 +358,7 @@ func (a *Agent) sendMessage(ctx context.Context) (*Message, error) {
 // apiError 带 HTTP 状态码的 API 错误，供重试策略判断与脱敏展示。
 type apiError struct {
 	StatusCode int
+	Code       string
 	Msg        string
 	RawMsg     string
 }
@@ -368,8 +369,9 @@ func (e *apiError) Error() string {
 
 // transportError 封装底层网络/流读取异常，对外暴露脱敏后的友好文案，同时保留 Raw 供 errors.Is 与内部日志使用。
 type transportError struct {
-	Msg string
-	Raw error
+	Msg      string
+	Category ModelErrorCategory
+	Raw      error
 }
 
 func (e *transportError) Error() string {
@@ -503,11 +505,19 @@ func extractAPIErrorDetail(rawBody string) string {
 }
 
 func isMediaUnsupportedError(err error) bool {
+	status, raw := 0, ""
+	var me *ModelError
 	var ae *apiError
-	if !errors.As(err, &ae) || ae.StatusCode != 400 {
+	switch {
+	case errors.As(err, &me):
+		status, raw = me.StatusCode, me.Detail+" "+me.Message
+	case errors.As(err, &ae):
+		status, raw = ae.StatusCode, ae.RawMsg+" "+ae.Msg
+	}
+	if status != 400 {
 		return false
 	}
-	low := strings.ToLower(ae.RawMsg + " " + ae.Msg)
+	low := strings.ToLower(raw)
 	for _, kw := range []string{"unsupported media type", "does not support image", "image_url", "vision", "multimodal"} {
 		if strings.Contains(low, kw) {
 			return true
@@ -532,9 +542,21 @@ func isRetryable(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	var me *ModelError
+	if errors.As(err, &me) {
+		// ctx 取消/总时限已在上方排除；网络层超时仍可重试（与旧口径一致）。
+		if me.Category == ModelErrCanceled {
+			return false
+		}
+		return me.Retryable
+	}
 	var ae *apiError
 	if errors.As(err, &ae) {
 		return ae.StatusCode == 429 || ae.StatusCode >= 500
+	}
+	var pe *provider.APIError
+	if errors.As(err, &pe) {
+		return pe.Retryable
 	}
 	// 非 API 错误视为网络/传输类错误（Do 阶段失败），可重试
 	return true
@@ -546,9 +568,22 @@ func isFailoverEligible(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	var me *ModelError
+	if errors.As(err, &me) {
+		switch me.Category {
+		case ModelErrRateLimit, ModelErrServer, ModelErrQuota, ModelErrNotFound, ModelErrConnection, ModelErrEmptyResponse:
+			return true
+		default:
+			return false
+		}
+	}
 	var ae *apiError
 	if errors.As(err, &ae) {
 		return ae.StatusCode == 429 || ae.StatusCode >= 500 || ae.StatusCode == 402 || ae.StatusCode == 404
+	}
+	var pe *provider.APIError
+	if errors.As(err, &pe) {
+		return pe.Failover
 	}
 	return true
 }
@@ -926,9 +961,9 @@ func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provid
 	if err != nil {
 		var pe *provider.APIError
 		if errors.As(err, &pe) {
-			return nil, usage, false, &apiError{StatusCode: pe.StatusCode, Msg: formatFriendlyAPIError(pe.StatusCode, pe.Message), RawMsg: pe.Message}
+			return nil, usage, false, newModelErrorFromProvider(pe)
 		}
-		return nil, usage, false, &transportError{Msg: formatFriendlyTransportError(err), Raw: err}
+		return nil, usage, false, newTransportModelError(err, false)
 	}
 	defer st.Close()
 
@@ -945,9 +980,9 @@ func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provid
 		if err != nil {
 			var pe *provider.APIError
 			if errors.As(err, &pe) {
-				err = &apiError{StatusCode: pe.StatusCode, Msg: formatFriendlyAPIError(pe.StatusCode, pe.Message), RawMsg: pe.Message}
+				err = newModelErrorFromProvider(pe)
 			} else {
-				err = &transportError{Msg: formatFriendlyStreamError(err), Raw: err}
+				err = newTransportModelError(err, true)
 			}
 			return &Message{
 				Role:         "assistant",
@@ -1003,6 +1038,29 @@ func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provid
 				usage.CacheCreationInputTokens = ev.Usage.CacheCreationTokens
 			}
 		}
+	}
+
+	// 空响应绝不静默成功：流已结束却无文本、无有效工具调用
+	// （网关截断/模型空转/只有 reasoning），按 empty_response 报错，
+	// 上层重试耗尽后以分类错误返回，前端出错误卡而非空白回合。
+	hasToolCall := false
+	for _, tc := range toolMap {
+		if strings.TrimSpace(tc.Function.Name) != "" {
+			hasToolCall = true
+			break
+		}
+	}
+	if strings.TrimSpace(textBuf.String()) == "" && !hasToolCall {
+		detail := "模型流已结束，但没有返回文本，也没有发起工具调用"
+		if strings.TrimSpace(reasonBuf.String()) != "" {
+			detail = "模型只返回了思考过程，没有返回正文，也没有发起工具调用"
+		}
+		return &Message{
+			Role:         "assistant",
+			Message:      textBuf.String(),
+			Reasoning:    reasonBuf.String(),
+			ReasoningSig: sigBuf.String(),
+		}, usage, emitted, emptyResponseError(detail)
 	}
 
 	var toolCalls []ToolCall

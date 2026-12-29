@@ -436,7 +436,9 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 			}
 
 			log.Error("大模型请求失败", "step", i+1, "err", err)
-			return "", err
+			// 分类错误原样上抛（连接/超时/401/429/5xx/空响应…），
+			// 上层据 Category 出人话错误卡，绝不吞成空白成功。
+			return full.String(), asModelError(err)
 		}
 
 		a.Messages = append(a.Messages, *reply)
@@ -491,6 +493,13 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 					full.WriteString("\n\n")
 				}
 				continue
+			}
+			if strings.TrimSpace(reply.Message) == "" {
+				// 无工具调用且正文为空：即使此前步骤流过半截话
+				// （如「我来创建…」）也属未完成，标空响应错误，
+				// 保留已流出的 partial 供前端在错误卡上方展示。
+				stopReason = "empty_response"
+				return full.String(), emptyResponseError("")
 			}
 			if onChunk != nil {
 				return full.String(), nil
@@ -758,6 +767,12 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 			return full.String(), nil
 		}
 		return wrapReply.Message, nil
+	}
+	if wrapErr != nil {
+		// 软着陆总结本身失败（连接/限流/空响应…）：保留分类错误上抛，
+		// 不要压成「超出循环次数上限」把真因吞掉。
+		log.Error("软着陆总结请求失败", "err", wrapErr)
+		return full.String(), asModelError(wrapErr)
 	}
 	if doomLoopExceeded {
 		return "", fmt.Errorf("检测到连续工具循环未收敛，已触发安全熔断")

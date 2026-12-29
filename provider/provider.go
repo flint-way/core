@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -157,6 +158,43 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("%s api error (%d/%s): %s", e.Provider, e.StatusCode, e.Code, e.Message)
 	}
 	return fmt.Sprintf("%s api error (%d): %s", e.Provider, e.StatusCode, e.Message)
+}
+
+// statusFromErrorCode 把流中途 error 对象的错误码映射回 HTTP 状态，
+// 避免 429/401 等被一律压成 502 丢掉分类；无法识别时用 fallback。
+// code 可能是数字字符串（OpenAI 兼容网关）或类型名
+// （rate_limit_error / authentication_error / overloaded_error…）。
+func statusFromErrorCode(code string, fallback int) int {
+	code = strings.ToLower(strings.TrimSpace(code))
+	if code == "" {
+		return fallback
+	}
+	if n, err := strconv.Atoi(code); err == nil {
+		if n >= 400 && n <= 599 {
+			return n
+		}
+		return fallback
+	}
+	switch {
+	case strings.Contains(code, "rate_limit") || strings.Contains(code, "too_many_requests"):
+		return http.StatusTooManyRequests
+	case strings.Contains(code, "authentication") || strings.Contains(code, "invalid_api_key") || strings.Contains(code, "unauthorized"):
+		return http.StatusUnauthorized
+	case strings.Contains(code, "permission") || strings.Contains(code, "forbidden"):
+		return http.StatusForbidden
+	case strings.Contains(code, "not_found") || strings.Contains(code, "model_not_found"):
+		return http.StatusNotFound
+	case strings.Contains(code, "quota") || strings.Contains(code, "billing") || strings.Contains(code, "insufficient"):
+		return http.StatusPaymentRequired
+	case strings.Contains(code, "overloaded"):
+		return http.StatusServiceUnavailable
+	case strings.Contains(code, "invalid_request") || strings.Contains(code, "bad_request"):
+		return http.StatusBadRequest
+	case strings.Contains(code, "timeout") || strings.Contains(code, "deadline"):
+		return http.StatusGatewayTimeout
+	default:
+		return fallback
+	}
 }
 
 func classifyHTTPStatus(providerName string, status int, code, msg string) *APIError {

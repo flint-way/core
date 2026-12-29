@@ -194,13 +194,67 @@ func (p *Plan) Markdown() string {
 	return b.String()
 }
 
+// Decision 自动反问评估结论：直接做，还是先反问摸清需求。
+type Decision string
+
+const (
+	DecisionDirect    Decision = "direct"    // 指令明确/范围小/低风险，直接执行
+	DecisionInterview Decision = "interview" // 模糊/高风险/多决策点，先反问
+)
+
+// MaxAssessQuestions 自动反问的问题数上限：评估时按任务自适应产出
+// 1-MaxAssessQuestions 个决策点，只问从上下文/记忆/项目推断不出的。
+const MaxAssessQuestions = 5
+
+// Assessment 一次评估调用的产出：是否需要反问、理由，以及需要时
+// 基于当前任务动态生成的决策点（禁止模板题库）。宿主用一次模型
+// 调用同时产出三者，避免「先判断、再拆解」两次调用。
+type Assessment struct {
+	Decision Decision        `json:"decision"`
+	Reason   string          `json:"reason,omitempty"`
+	Points   []DecisionPoint `json:"points,omitempty"`
+}
+
+// Normalize 校验并收敛评估结果：decision 非法或 interview 却无有效
+// 决策点时降为 direct（宿主据此直接执行，不回退模板题库）；
+// 决策点去重、截断到 MaxAssessQuestions、按重要性排序。
+func (a *Assessment) Normalize() {
+	seen := map[string]bool{}
+	points := a.Points[:0]
+	for _, p := range a.Points {
+		p.ID = strings.TrimSpace(p.ID)
+		p.Question = strings.TrimSpace(p.Question)
+		if p.ID == "" || p.Question == "" || seen[p.ID] {
+			continue
+		}
+		seen[p.ID] = true
+		if len(p.Options) > 5 {
+			p.Options = p.Options[:5]
+		}
+		points = append(points, p)
+		if len(points) >= MaxAssessQuestions {
+			break
+		}
+	}
+	a.Points = points
+	if a.Decision != DecisionInterview || len(a.Points) == 0 {
+		a.Decision = DecisionDirect
+		a.Points = nil
+		return
+	}
+	sort.SliceStable(a.Points, func(i, j int) bool {
+		return a.Points[i].Importance > a.Points[j].Importance
+	})
+}
+
 // Planner 由宿主注入的大模型能力：拆解决策点、生成计划。
 type Planner interface {
 	Decompose(ctx context.Context, goal string) ([]DecisionPoint, error)
 	MakePlan(ctx context.Context, sheet *RequirementSheet) (*Plan, error)
 }
 
-// PlannerFuncs 函数适配器，任一字段为 nil 时走内置兜底。
+// PlannerFuncs 函数适配器。OnDecompose 为 nil 时 Decompose 报错；
+// OnMakePlan 为 nil 时走 DefaultPlan 模板兜底（见其注释）。
 type PlannerFuncs struct {
 	OnDecompose func(ctx context.Context, goal string) ([]DecisionPoint, error)
 	OnMakePlan  func(ctx context.Context, sheet *RequirementSheet) (*Plan, error)
@@ -221,6 +275,9 @@ func (f PlannerFuncs) MakePlan(ctx context.Context, sheet *RequirementSheet) (*P
 }
 
 // DefaultPlan 基于需求单确定性生成兜底计划（无模型时可用）。
+// 注意：这是模板计划，仅供显式选择离线兜底的宿主（cli/web 存量
+// 路径）；要求问题/计划贴合任务的宿主应在 Planner 里返回错误，
+// 让用户重试或直接执行，不要用它冒充模型产出。
 func DefaultPlan(sheet *RequirementSheet) *Plan {
 	p := &Plan{Goal: sheet.Goal}
 	for _, d := range sheet.Decisions {
@@ -495,6 +552,7 @@ func (s *Session) buildSheet() *RequirementSheet {
 }
 
 func (s *Session) makePlan(ctx context.Context) error {
+	prev := s.Stage
 	s.setStage(StagePlanning)
 	s.Sheet = s.buildSheet()
 	var (
@@ -504,6 +562,13 @@ func (s *Session) makePlan(ctx context.Context) error {
 	if s.cfg.Planner != nil {
 		plan, err = s.cfg.Planner.MakePlan(ctx, s.Sheet)
 		if err != nil {
+			// 计划生成失败不留死状态：回退到进入前的阶段，宿主可
+			// 原样重试（questioning 时 Next/JustDoIt 再次触发规划，
+			// confirming 时旧计划仍在、可再次提修改意见）。
+			if prev == StageIntake || prev == StageDecompose {
+				prev = StageQuestioning
+			}
+			s.Stage = prev
 			return err
 		}
 	}
