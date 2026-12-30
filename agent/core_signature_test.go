@@ -492,20 +492,24 @@ func TestToolCacheHitAndWriteInvalidation(t *testing.T) {
 	if ro.calls.Load() != 1 {
 		t.Fatalf("expected read_file to execute once (cache hit on 2nd), got calls=%d", ro.calls.Load())
 	}
-	if res1[0].Message != res2[0].Message {
-		t.Fatalf("expected identical cached result, got %q vs %q", res1[0].Message, res2[0].Message)
+	// 缓存命中结果与首次一致，但防重复会在结果前附提示前缀
+	if !strings.HasPrefix(res2[0].Message, "【防重复】") || !strings.HasSuffix(res2[0].Message, res1[0].Message) {
+		t.Fatalf("expected cached result with dedup hint prefix, got %q vs %q", res1[0].Message, res2[0].Message)
 	}
 
 	// 3. 执行写工具 write_file -> 使缓存失效
 	_ = a.executeTools(context.Background(), []ToolCall{
 		{ID: "3", Function: Function{Name: "write_file", Arguments: `{"a":1}`}},
 	})
-	// 4. 再次调用 read_file -> 缓存已失效，重新执行
-	_ = a.executeTools(context.Background(), []ToolCall{
+	// 4. 再次调用 read_file -> 缓存已失效，重新执行；写后重读合法，不应再带防重复提示
+	res4 := a.executeTools(context.Background(), []ToolCall{
 		{ID: "4", Function: Function{Name: "read_file", Arguments: `{"a":1,"b":2}`}},
 	})
 	if ro.calls.Load() != 2 {
 		t.Fatalf("expected read_file to re-execute after write invalidation, got calls=%d", ro.calls.Load())
+	}
+	if strings.Contains(res4[0].Message, "【防重复】") {
+		t.Fatalf("expected no dedup hint after write invalidation, got %q", res4[0].Message)
 	}
 
 	// 5. 非缓存工具 Time 每次都执行

@@ -106,6 +106,7 @@ func (a *Agent) prepareRunContext(ctx context.Context, input string) {
 
 func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Attachment, onChunk func(string)) (finalOut string, finalErr error) {
 	runStart := time.Now()
+	a.resetSeenReadOnlyCalls()
 	runCtx, finishRun := a.beginRun(ctx)
 	defer finishRun()
 
@@ -285,6 +286,7 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 	// 不重置。full 输出累积保留（与 followup 正常续跑一致）。
 	resetTurnState := func() {
 		runStart = time.Now()
+		a.resetSeenReadOnlyCalls()
 		if !unlimited {
 			maxSteps = initialMaxSteps
 		}

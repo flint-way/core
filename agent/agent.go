@@ -104,6 +104,10 @@ type Agent struct {
 	// ToolCache 确定性 L0 只读工具缓存（写操作自动失效）。
 	ToolCache *ToolCache `json:"-"`
 
+	// seenCalls 本轮已执行只读调用记录（防重复，见 dedup.go）。
+	seenMu    sync.Mutex
+	seenCalls *seenReadOnlyCalls
+
 	// DryRun 预演沙箱管理器（拦截写操作进入暂存队列，支持一键原子提交或丢弃）。
 	DryRun *DryRunManager `json:"-"`
 

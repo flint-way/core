@@ -328,7 +328,11 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 	_, isAskUser := t.(*AskUserTool)
 	_, isExitPlan := t.(*ExitPlanModeTool)
 	isInteractiveTool := isAskUser || isExitPlan
+	// 防重复：只读可缓存工具记录本轮调用次数，重复时结果前附提示。
+	// 写/有副作用工具不记录、不缓存。
+	dedupTimes := 0
 	if dec.Tier == RiskL0Safe && !isSubAgent && !isInteractiveTool && a.ToolCache != nil && a.ToolCache.IsCacheable(name) {
+		dedupTimes = a.noteReadOnlyCall(name, args)
 		if cached, ok := a.ToolCache.Get(name, args); ok {
 			emit("start", "")
 			a.Metrics.RecordTool(name, 0, nil)
@@ -337,7 +341,7 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 			return Message{
 				Role:       "tool",
 				ToolCallID: c.ID,
-				Message:    wrapUntrustedToolOutput(name, cached, dec.Tier),
+				Message:    repeatHint(name, dedupTimes) + wrapUntrustedToolOutput(name, cached, dec.Tier),
 			}
 		}
 	}
@@ -403,11 +407,13 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 	elapsed := time.Since(start)
 	a.Metrics.RecordTool(name, elapsed, execErr)
 
-	// 写/变更类工具执行后使只读缓存失效，防止后续读取到过期文件状态
+	// 写/变更类工具执行后使只读缓存失效，防止后续读取到过期文件状态；
+	// 同时清空防重复记录，状态已变，重读是合法的。
 	if dec.Tier == RiskL1Elevated || dec.Tier == RiskL2Critical {
 		if a.ToolCache != nil {
 			a.ToolCache.InvalidateAll(name)
 		}
+		a.resetSeenReadOnlyCalls()
 	}
 
 	if panicked {
@@ -447,7 +453,7 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 	return Message{
 		Role:       "tool",
 		ToolCallID: c.ID,
-		Message:    fitResult,
+		Message:    repeatHint(name, dedupTimes) + fitResult,
 	}
 }
 
