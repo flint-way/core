@@ -179,6 +179,10 @@ type Agent struct {
 	currentTodo []TodoItem
 
 	// 高风险工具集合（需要人工确认）；nil 表示用默认集合。
+	// riskyMu 保护 riskyTools 的并发读写：SetRiskyTools（设置页）
+	// 与工具执行/风控判定（loop 并发）可同时发生，无锁读写 map
+	// 会触发 concurrent map read/write fatal。外部一律经快照访问。
+	riskyMu    sync.RWMutex
 	riskyTools map[string]bool
 
 	// 权限与会话级白名单
@@ -188,9 +192,12 @@ type Agent struct {
 	sessionAllowed map[string]bool
 
 	// 中途插队引导队列（使用独立锁，避免阻塞在 runMu 上）
-	queueMu      sync.Mutex
-	queuedInputs []QueuedInput
-	queueSeq     atomic.Int64
+	queueMu       sync.Mutex
+	queuedInputs  []QueuedInput
+	queueSeq      atomic.Int64
+	droppedQueued atomic.Int64 // 队列满被淘汰的排队项计数
+	// subAgentsOrder 记录子 agent 结果插入序，供有界淘汰（FIFO）。
+	subAgentsOrder []string
 
 	// 运行态与中断/插话控制句柄（使用独立锁，绝不阻塞在 runMu 上）
 	ctrlMu          sync.Mutex
@@ -225,6 +232,11 @@ type Agent struct {
 
 	// runMu 串行化 Run/RunStream，保护 Messages 和会话切换。
 	runMu sync.Mutex
+	// sessionMu 只保护 CurrentSession 指针本身的读写。不能复用 runMu：
+	// CurrentSessionID 在 Run 内部（trace/audit/上下文管线）也会被调用，
+	// 而 Run 全程持有 runMu，复用会自死锁；UI 并发轮询当前会话 ID 与
+	// SwitchSession 写指针之间靠这把锁同步。
+	sessionMu sync.RWMutex
 }
 
 // GetMetrics 返回当前运行时指标快照。
@@ -427,9 +439,9 @@ func (a *Agent) GetSessionAllowed() []string {
 
 // GetRiskyTools 返回当前受控的高风险工具列表。
 func (a *Agent) GetRiskyTools() []string {
-	src := defaultRiskyTools
-	if a.riskyTools != nil {
-		src = a.riskyTools
+	src := a.riskyToolsSnapshot()
+	if src == nil {
+		src = defaultRiskyTools
 	}
 	out := make([]string, 0, len(src))
 	for k, v := range src {
@@ -477,7 +489,7 @@ func (a *Agent) EvaluateToolRisk(call ToolCall) PolicyDecision {
 			}
 		}
 	}
-	return EvaluateToolPolicyWithMeta(a.WorkDir, call, metaPtr, a.riskyTools)
+	return EvaluateToolPolicyWithMeta(a.WorkDir, call, metaPtr, a.riskyToolsSnapshot())
 }
 
 // AllowScopeForSession 将特定作用域（如 "run_command:go" 或 "write_file:workspace"）加入本会话免审批白名单。

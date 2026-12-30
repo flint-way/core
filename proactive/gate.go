@@ -99,6 +99,24 @@ func (g *RuleGate) Judge(_ context.Context, c Candidate) Decision {
 		return Decision{Code: "empty", Reason: "agent 输出为空，无事可报"}
 	}
 
+	// DedupKey 去重：同一触发源同一 key 已投递过则抑制（即使正文
+	// 不同，如晨报文案微变）。历史经 FileStore 持久化后，重启
+	// 重触发同一 key 也不会重复投递。受 DedupWindow 约束同内容去重。
+	if key := c.Wakeup.DedupKey; key != "" {
+		for _, d := range c.History {
+			if d.DedupKey != key {
+				continue
+			}
+			if d.Source != "" && c.Wakeup.TriggerID != "" && d.Source != c.Wakeup.TriggerID {
+				continue
+			}
+			if g.cfg.DedupWindow > 0 && c.Now.Sub(d.CreatedAt) > g.cfg.DedupWindow {
+				continue
+			}
+			return Decision{Code: "duplicate", Reason: "同一 DedupKey 已投递（key 去重）"}
+		}
+	}
+
 	hash := ContentHash(c.Output)
 	for _, d := range c.History {
 		if g.cfg.DedupWindow > 0 && c.Now.Sub(d.CreatedAt) > g.cfg.DedupWindow {

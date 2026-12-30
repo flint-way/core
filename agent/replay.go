@@ -136,7 +136,7 @@ func (a *Agent) newReplayChild(opt ReplayOptions) (*Agent, error) {
 		Events:              a.Events,
 		TraceDir:            a.TraceDir,
 		DisableTrace:        true,
-		riskyTools:          a.riskyTools,
+		riskyTools:          a.riskyToolsSnapshot(),
 		registry:            tool.NewToolRegistry(),
 		Messages:            []Message{{Role: "system", Message: a.SystemPrompt}},
 	}

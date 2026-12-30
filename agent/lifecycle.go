@@ -20,11 +20,12 @@ func (a *Agent) EnableMemorySupport(dir string) error {
 	a.MemoryStore = store
 	a.EnableMemory = true
 	// 创建默认会话
-	a.CurrentSession = store.Create("默认会话")
+	sess := store.Create("默认会话")
+	a.setCurrentSession(sess)
 	a.tokensUsed = 0
 	a.ClearSteps()
-	if len(a.CurrentSession.Messages) > 0 {
-		a.Messages = append(a.Messages, a.CurrentSession.Messages...)
+	if len(sess.Messages) > 0 {
+		a.Messages = append(a.Messages, sess.Messages...)
 	}
 	return nil
 }
@@ -36,7 +37,7 @@ func (a *Agent) NewSession(title string) error {
 	if !a.EnableMemory || a.MemoryStore == nil {
 		return fmt.Errorf("记忆功能未启用，请先调用 EnableMemorySupport")
 	}
-	a.CurrentSession = a.MemoryStore.Create(title)
+	a.setCurrentSession(a.MemoryStore.Create(title))
 	a.tokensUsed = 0
 	if a.Cost != nil {
 		a.Cost.ResetSession()
@@ -79,7 +80,7 @@ func (a *Agent) SwitchSession(id string) error {
 	if !ok {
 		return fmt.Errorf("会话不存在: %s", id)
 	}
-	a.CurrentSession = s
+	a.setCurrentSession(s)
 	a.tokensUsed = 0
 	if a.Cost != nil {
 		a.Cost.ResetSession()
@@ -130,23 +131,38 @@ func (a *Agent) DeleteSession(id string) error {
 	if err := a.MemoryStore.Delete(id); err != nil {
 		return err
 	}
-	if a.CurrentSession != nil && a.CurrentSession.ID == id {
-		a.CurrentSession = nil
+	if cur := a.currentSession(); cur != nil && cur.ID == id {
+		a.setCurrentSession(nil)
 	}
 	return nil
 }
 
-// CurrentSessionID 返回当前会话 ID（供 UI 使用）
+// currentSession 返回当前会话指针（sessionMu 同步，可与 SwitchSession 并发调用）。
+func (a *Agent) currentSession() *Session {
+	a.sessionMu.RLock()
+	defer a.sessionMu.RUnlock()
+	return a.CurrentSession
+}
+
+// setCurrentSession 替换当前会话指针（sessionMu 同步）。
+func (a *Agent) setCurrentSession(s *Session) {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	a.CurrentSession = s
+}
+
+// CurrentSessionID 返回当前会话 ID（供 UI 使用，可与 Run/SwitchSession 并发调用）
 func (a *Agent) CurrentSessionID() string {
-	if a.CurrentSession != nil {
-		return a.CurrentSession.ID
+	if cur := a.currentSession(); cur != nil {
+		return cur.ID
 	}
 	return ""
 }
 
 // saveMessages 保存当前消息到会话（剥离大体积 Base64 图片数据避免 JSON 膨胀）。
 func (a *Agent) saveMessages() error {
-	if !a.EnableMemory || a.MemoryStore == nil || a.CurrentSession == nil {
+	cur := a.currentSession()
+	if !a.EnableMemory || a.MemoryStore == nil || cur == nil {
 		return nil
 	}
 	sanitized := make([]Message, len(a.Messages))
@@ -163,7 +179,7 @@ func (a *Agent) saveMessages() error {
 			sanitized[i].Attachments = atts
 		}
 	}
-	return a.MemoryStore.ReplaceMessages(a.CurrentSession.ID, sanitized)
+	return a.MemoryStore.ReplaceMessages(cur.ID, sanitized)
 }
 
 // EnableRAGSupport 启用 RAG 知识库：加载目录下 .txt/.md 并建索引，同时注册 search_knowledge 工具按需检索。

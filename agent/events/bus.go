@@ -1,7 +1,11 @@
 package events
 
 import (
+	"bytes"
+	"runtime"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -51,33 +55,115 @@ type Event struct {
 	Data      any       `json:"data,omitempty"`
 }
 
+const (
+	// subscriberQueueSize 是每个订阅者的有界投递队列容量；满时
+	// 新事件对该订阅者丢弃并计数，绝不阻塞 Publish（agent loop）。
+	subscriberQueueSize = 256
+	// publishGrace 是 Publish 等待单个「未滞后」订阅者完成投递的
+	// 上限：正常订阅者（UI 转发/回调反馈入队等）在宽限内同步完成，
+	// 保持既有同步语义；超时即标记滞后，后续 Publish 不再等待，
+	// 事件经其专属队列异步串行投递，慢订阅者最多拖住 loop 一次宽限。
+	publishGrace = 50 * time.Millisecond
+)
+
+type delivery struct {
+	ev  Event
+	ack chan struct{}
+}
+
+// subscriber 是单个订阅者的串行投递通道：专属 goroutine 保证
+// 同一订阅者事件有序、panic 隔离，且慢回调只堵自己的队列。
+type subscriber struct {
+	fn         func(Event)
+	queue      chan delivery
+	done       chan struct{}
+	lagging    atomic.Bool
+	dropped    atomic.Int64
+	workerGoid atomic.Int64 // 投递 goroutine id，供重入 Publish 检测
+}
+
+// currentGoid 返回当前 goroutine id（仅用于事件总线重入检测）。
+func currentGoid() int64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	// 形如 "goroutine 123 [running]:"
+	fields := bytes.Fields(buf[:n])
+	if len(fields) < 2 {
+		return -1
+	}
+	id, err := strconv.ParseInt(string(fields[1]), 10, 64)
+	if err != nil {
+		return -1
+	}
+	return id
+}
+
+func (s *subscriber) run() {
+	s.workerGoid.Store(currentGoid())
+	for {
+		select {
+		case <-s.done:
+			return
+		case d := <-s.queue:
+			// 取消订阅后不再投递排队事件（ack 照常关闭防 Publish 误等）。
+			select {
+			case <-s.done:
+				close(d.ack)
+				return
+			default:
+			}
+			start := time.Now()
+			func() {
+				defer func() { _ = recover() }()
+				s.fn(d.ev)
+			}()
+			close(d.ack)
+			// 仅当本次投递足够快且队列已排空才解除滞后；持续慢的
+			// 订阅者保持滞后，Publish 对其始终零等待。
+			if len(s.queue) == 0 && time.Since(start) < publishGrace/2 {
+				s.lagging.Store(false)
+			}
+		}
+	}
+}
+
 // EventBus 为并发安全、支持 panic 隔离的轻量级事件总线，供上层桥接统一订阅 Core 状态通知。
+// Publish 不会被慢订阅者同步阻塞：每订阅者有界队列（满则丢弃+计数），
+// 未滞后订阅者在 publishGrace 内同步完成投递以保持回调反馈语义。
 type EventBus struct {
 	mu          sync.RWMutex
 	nextID      int64
-	subscribers map[int64]func(Event)
+	subscribers map[int64]*subscriber
+	dropped     atomic.Int64
 }
 
 // NewEventBus 创建事件总线实例。
 func NewEventBus() *EventBus {
 	return &EventBus{
-		subscribers: make(map[int64]func(Event)),
+		subscribers: make(map[int64]*subscriber),
 	}
 }
 
 // Subscribe 注册事件监听器，返回幂等的取消订阅函数。
+// 取消后排队未投递的事件被丢弃，投递 goroutine 退出。
 func (b *EventBus) Subscribe(fn func(Event)) (unsubscribe func()) {
 	if b == nil || fn == nil {
 		return func() {}
 	}
+	sub := &subscriber{
+		fn:    fn,
+		queue: make(chan delivery, subscriberQueueSize),
+		done:  make(chan struct{}),
+	}
 	b.mu.Lock()
 	if b.subscribers == nil {
-		b.subscribers = make(map[int64]func(Event))
+		b.subscribers = make(map[int64]*subscriber)
 	}
 	b.nextID++
 	id := b.nextID
-	b.subscribers[id] = fn
+	b.subscribers[id] = sub
 	b.mu.Unlock()
+	go sub.run()
 
 	var once sync.Once
 	return func() {
@@ -85,11 +171,14 @@ func (b *EventBus) Subscribe(fn func(Event)) (unsubscribe func()) {
 			b.mu.Lock()
 			delete(b.subscribers, id)
 			b.mu.Unlock()
+			close(sub.done)
 		})
 	}
 }
 
-// Publish 广播事件给当前所有订阅者（释放锁后调用，且每个订阅者独立 recover 防 panic 污染主循环）。
+// Publish 广播事件给当前所有订阅者。慢订阅者只堵自己的有界队列：
+// 首次超时后标记滞后，后续 Publish 对其零等待；队列满则丢弃并计数
+// （见 DroppedEvents），loop 永不被无限阻塞。
 func (b *EventBus) Publish(ev Event) {
 	if b == nil {
 		return
@@ -99,22 +188,41 @@ func (b *EventBus) Publish(ev Event) {
 		b.mu.RUnlock()
 		return
 	}
-	listeners := make([]func(Event), 0, len(b.subscribers))
-	for _, fn := range b.subscribers {
-		listeners = append(listeners, fn)
+	subs := make([]*subscriber, 0, len(b.subscribers))
+	for _, sub := range b.subscribers {
+		subs = append(subs, sub)
 	}
 	b.mu.RUnlock()
 
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now()
 	}
-	for _, fn := range listeners {
-		func() {
-			defer func() {
-				_ = recover()
-			}()
-			fn(ev)
-		}()
+	for _, sub := range subs {
+		ack := make(chan struct{})
+		select {
+		case sub.queue <- delivery{ev: ev, ack: ack}:
+		default:
+			sub.dropped.Add(1)
+			b.dropped.Add(1)
+			continue
+		}
+		if sub.lagging.Load() {
+			continue
+		}
+		// 重入：订阅者回调内再次 Publish（如 tool 事件回调里
+		// EnqueueInput 触发 queue 事件）。等待自身 ack 会自死锁
+		// 到宽限超时并误标滞后、错过注入窗口；对自身只入队不等待，
+		// 当前回调返回后由 worker 串行投递。
+		if gid := currentGoid(); gid > 0 && gid == sub.workerGoid.Load() {
+			continue
+		}
+		timer := time.NewTimer(publishGrace)
+		select {
+		case <-ack:
+			timer.Stop()
+		case <-timer.C:
+			sub.lagging.Store(true)
+		}
 	}
 }
 
@@ -126,4 +234,12 @@ func (b *EventBus) SubscriberCount() int {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return len(b.subscribers)
+}
+
+// DroppedEvents 返回因订阅者队列满被丢弃的事件总数（慢订阅者指标）。
+func (b *EventBus) DroppedEvents() int64 {
+	if b == nil {
+		return 0
+	}
+	return b.dropped.Load()
 }

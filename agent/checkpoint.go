@@ -106,7 +106,7 @@ func (a *Agent) ForkFromCheckpoint(id, newTitle string) (string, error) {
 	if err := a.MemoryStore.ReplaceMessages(forked.ID, cloneMessages(cp.Messages)); err != nil {
 		return "", err
 	}
-	a.CurrentSession = forked
+	a.setCurrentSession(forked)
 	a.Messages = cloneMessages(cp.Messages)
 	a.tokensUsed = cp.TokensUsed
 	a.setSteps(cp.Steps)

@@ -130,7 +130,9 @@ func (m *MemoryStore) Create(title string) *Session {
 	if onSave != nil && cloned != nil {
 		onSave(cloned)
 	}
-	return s
+	// 返回副本：调用方持有的是独立对象，外部改写 Title/Messages
+	// 不会篡改 store 内部状态，也不会与 AppendMessage 等并发写竞态。
+	return cloneSession(s)
 }
 
 // Save 保存会话
@@ -140,12 +142,14 @@ func (m *MemoryStore) Save(s *Session) error {
 	}
 	m.mu.Lock()
 	s.UpdatedAt = time.Now()
-	m.sessions[s.ID] = s
-	err := m.save(s)
+	// 存副本：调用方后续改写 s 不得影响 store 内部状态。
+	stored := cloneSession(s)
+	m.sessions[s.ID] = stored
+	err := m.save(stored)
 	onSave := m.OnSave
 	var cloned *Session
 	if err == nil && onSave != nil {
-		cloned = cloneSession(s)
+		cloned = cloneSession(stored)
 	}
 	m.mu.Unlock()
 
@@ -191,21 +195,26 @@ func (m *MemoryStore) save(s *Session) error {
 	return nil
 }
 
-// Get 获取会话
+// Get 获取会话副本。返回独立拷贝：外部改写不篡改 store 内部
+// 状态，与 AppendMessage/ReplaceMessages 等并发写无竞态。
+// 修改后需经 Save/AppendMessage 等写回。
 func (m *MemoryStore) Get(id string) (*Session, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	s, ok := m.sessions[id]
-	return s, ok
+	if !ok {
+		return nil, false
+	}
+	return cloneSession(s), true
 }
 
-// List 列出所有会话
+// List 列出所有会话副本（每个元素均为独立拷贝，见 Get）。
 func (m *MemoryStore) List() []*Session {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	var list []*Session
+	list := make([]*Session, 0, len(m.sessions))
 	for _, s := range m.sessions {
-		list = append(list, s)
+		list = append(list, cloneSession(s))
 	}
 	return list
 }
@@ -239,7 +248,7 @@ func (m *MemoryStore) AppendMessage(sessionID string, msg types.Message) error {
 		m.mu.Unlock()
 		return fmt.Errorf("会话不存在: %s", sessionID)
 	}
-	s.Messages = append(s.Messages, msg)
+	s.Messages = append(s.Messages, cloneSessionMessage(msg))
 	s.UpdatedAt = time.Now()
 	err := m.save(s)
 	onSave := m.OnSave
@@ -263,7 +272,12 @@ func (m *MemoryStore) ReplaceMessages(sessionID string, messages []types.Message
 		m.mu.Unlock()
 		return fmt.Errorf("会话不存在: %s", sessionID)
 	}
-	s.Messages = messages
+	// 深拷贝入参：调用方后续改写 messages 切片/附件不影响内部状态。
+	cp := make([]types.Message, len(messages))
+	for i, msg := range messages {
+		cp[i] = cloneSessionMessage(msg)
+	}
+	s.Messages = cp
 	s.UpdatedAt = time.Now()
 	err := m.save(s)
 	onSave := m.OnSave

@@ -33,22 +33,43 @@ var defaultRiskyTools = policy.DefaultRiskyTools()
 
 // risky 返回工具是否被标记为高风险（需要人工确认）。
 func (a *Agent) risky(name string) bool {
+	a.riskyMu.RLock()
+	defer a.riskyMu.RUnlock()
 	if a.riskyTools == nil {
 		return defaultRiskyTools[name]
 	}
 	return a.riskyTools[name]
 }
 
+// riskyToolsSnapshot 返回自定义高风险集合的副本（nil 表示用默认集合）。
+// 调用方（风控判定/子 agent 派生/策略回放）拿到独立 map，
+// 与并发 SetRiskyTools 互不干扰。
+func (a *Agent) riskyToolsSnapshot() map[string]bool {
+	a.riskyMu.RLock()
+	defer a.riskyMu.RUnlock()
+	if a.riskyTools == nil {
+		return nil
+	}
+	cp := make(map[string]bool, len(a.riskyTools))
+	for k, v := range a.riskyTools {
+		cp[k] = v
+	}
+	return cp
+}
+
 // SetRiskyTools 设置需要人工确认的工具集合（nil 恢复默认）。
+// 并发安全：新集合在锁外构造、锁内整体替换，读者永不见半成品 map。
 func (a *Agent) SetRiskyTools(names []string) {
-	if names == nil {
-		a.riskyTools = nil
-		return
+	var next map[string]bool
+	if names != nil {
+		next = make(map[string]bool, len(names))
+		for _, n := range names {
+			next[n] = true
+		}
 	}
-	a.riskyTools = make(map[string]bool, len(names))
-	for _, n := range names {
-		a.riskyTools[n] = true
-	}
+	a.riskyMu.Lock()
+	a.riskyTools = next
+	a.riskyMu.Unlock()
 }
 
 // executeTools 并发执行一轮 tool_calls，返回与调用顺序一致的 tool 结果消息。

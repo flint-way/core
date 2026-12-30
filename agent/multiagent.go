@@ -215,12 +215,24 @@ var (
 
 type SubAgentRunResult = multiagent.SubAgentRunResult
 
+// maxSubAgentResults 是异步子 agent 结果表上限；超限按插入序
+// FIFO 淘汰最旧结果，防长驻进程无界增长（结果含完整输出文本）。
+const maxSubAgentResults = 128
+
 func (a *Agent) setSubAgentResult(id string, res SubAgentRunResult) {
 	a.subAgentsMu.Lock()
 	if a.subAgents == nil {
 		a.subAgents = make(map[string]SubAgentRunResult)
 	}
+	if _, exists := a.subAgents[id]; !exists {
+		a.subAgentsOrder = append(a.subAgentsOrder, id)
+	}
 	a.subAgents[id] = res
+	for len(a.subAgents) > maxSubAgentResults && len(a.subAgentsOrder) > 0 {
+		oldest := a.subAgentsOrder[0]
+		a.subAgentsOrder = a.subAgentsOrder[1:]
+		delete(a.subAgents, oldest)
+	}
 	a.subAgentsMu.Unlock()
 }
 
@@ -305,7 +317,7 @@ func (a *Agent) newChildAgentWithConfig(systemPrompt string, allowedTools []stri
 		Metrics:     a.Metrics,
 		interaction: a.GetInteractionHandler(),
 		Events:      a.Events,
-		riskyTools:  a.riskyTools,
+		riskyTools:  a.riskyToolsSnapshot(),
 	}
 
 	// 只复制允许的普通插件（绝不复制 SubAgentTool 防递归）

@@ -30,8 +30,12 @@ type Trigger interface {
 // 会在 Start 前注入同一时钟，保证测试可确定性推进。
 type clockSetter interface{ SetClock(now func() time.Time) }
 
+// maxDedupEntries 是去重集容量上限：超限淘汰最旧条目，
+// 防永久去重（window<=0）时 key 基数无界增长。
+const maxDedupEntries = 4096
+
 // dedupSet 是带窗口的去重集合：同一 key 在窗口内只放行一次。
-// window <= 0 表示永久记住（条目不淘汰，宿主应控制 key 基数）。
+// window <= 0 表示窗口内永久记住（仍受 maxDedupEntries 上限约束）。
 type dedupSet struct {
 	mu     sync.Mutex
 	window time.Duration
@@ -63,6 +67,16 @@ func (d *dedupSet) check(key string) bool {
 	}
 	if _, ok := d.seen[key]; ok {
 		return false
+	}
+	for len(d.seen) >= maxDedupEntries {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, at := range d.seen {
+			if oldestKey == "" || at.Before(oldestAt) {
+				oldestKey, oldestAt = k, at
+			}
+		}
+		delete(d.seen, oldestKey)
 	}
 	d.seen[key] = now
 	return true

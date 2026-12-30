@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,10 +45,19 @@ type entry struct {
 	sched Schedule
 }
 
+// ErrJobAlreadyRunning 表示同一任务已有一次执行在途，本次触发被防重拒绝。
+var ErrJobAlreadyRunning = errors.New("scheduler: 任务正在运行中，拒绝重复触发")
+
+// defaultStopTimeout 是 Stop 等待调度循环退出的上限：runner 若忽略
+// ctx 取消而挂死，Stop 有界返回而非无限等待（在途执行靠防重表
+// 保证重启循环后同任务不双跑）。
+const defaultStopTimeout = 5 * time.Second
+
 // Scheduler 是纯 Go、线程安全的轻量级本地定时调度原语。
 type Scheduler struct {
 	mu      sync.RWMutex
 	jobs    map[string]*entry
+	running map[string]bool // 在途执行防重表（jobID -> 运行中）
 	runner  RunnerFunc
 	onEvent func(Event)
 	now     func() time.Time
@@ -60,9 +70,10 @@ type Scheduler struct {
 // New 创建调度器实例。
 func New(runner RunnerFunc) *Scheduler {
 	return &Scheduler{
-		jobs:   make(map[string]*entry),
-		runner: runner,
-		now:    time.Now,
+		jobs:    make(map[string]*entry),
+		running: make(map[string]bool),
+		runner:  runner,
+		now:     time.Now,
 	}
 }
 
@@ -196,6 +207,25 @@ func (s *Scheduler) Tick(ctx context.Context) {
 }
 
 func (s *Scheduler) executeJob(ctx context.Context, job JobSpec, advanceNext bool) (out string, err error) {
+	// 同任务防重：Tick 与 RunNow、或两次 RunNow 并发触发同一任务时，
+	// 只有先到者执行，后到者立即以 ErrJobAlreadyRunning 返回，
+	// 绝不双跑（重复副作用/重复投递）。
+	s.mu.Lock()
+	if s.running == nil {
+		s.running = make(map[string]bool)
+	}
+	if s.running[job.ID] {
+		s.mu.Unlock()
+		return "", fmt.Errorf("%w: %s", ErrJobAlreadyRunning, job.ID)
+	}
+	s.running[job.ID] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.running, job.ID)
+		s.mu.Unlock()
+	}()
+
 	s.mu.RLock()
 	runner := s.runner
 	onEvent := s.onEvent
@@ -279,8 +309,16 @@ func (s *Scheduler) Start(ctx context.Context, pollInterval time.Duration) {
 	}()
 }
 
-// Stop 停止后台调度循环并等待退出。
+// Stop 停止后台调度循环并有界等待退出（上限 defaultStopTimeout）。
+// runner 忽略 ctx 挂死时 Stop 仍按时返回，不无限阻塞关机路径。
 func (s *Scheduler) Stop() {
+	s.StopTimeout(defaultStopTimeout)
+}
+
+// StopTimeout 停止后台调度循环，最多等待 timeout；返回循环是否
+// 已退出。超时后循环 goroutine 可能仍在途（其 ctx 已取消），
+// 同任务防重表保证再次 Start 后不与在途执行双跑。
+func (s *Scheduler) StopTimeout(timeout time.Duration) bool {
 	s.loopMu.Lock()
 	cancel := s.cancel
 	done := s.doneCh
@@ -290,9 +328,32 @@ func (s *Scheduler) Stop() {
 	if cancel != nil {
 		cancel()
 	}
-	if done != nil {
-		<-done
+	if done == nil {
+		return true
 	}
+	if timeout <= 0 {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// IsRunning 返回指定任务当前是否有一次执行在途。
+func (s *Scheduler) IsRunning(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.running[id]
 }
 
 // Save 将当前全部任务配置与状态序列化保存到 JSON 文件。

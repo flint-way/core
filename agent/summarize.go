@@ -331,8 +331,8 @@ func (a *Agent) TrimWithSummary(ctx context.Context) error {
 	a.Metrics.RecordCompaction()
 
 	// 如果启用了记忆，更新会话摘要
-	if a.EnableMemory && a.CurrentSession != nil {
-		a.MemoryStore.SetSummary(a.CurrentSession.ID, summary)
+	if cur := a.currentSession(); a.EnableMemory && cur != nil {
+		a.MemoryStore.SetSummary(cur.ID, summary)
 	}
 	return nil
 }

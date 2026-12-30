@@ -10,6 +10,9 @@ import (
 	"github.com/flint-way/core/types"
 )
 
+// maxQueuedInputs 是排队输入队列容量上限（见 Enqueue 淘汰策略）。
+const maxQueuedInputs = 256
+
 type InputMode = types.InputMode
 
 const (
@@ -125,6 +128,19 @@ func (a *Agent) Enqueue(req EnqueueRequest) (QueuedInput, int) {
 	}
 
 	a.queueMu.Lock()
+	// 队列有界：满时淘汰最旧的非 steer/preempt 项（无则淘汰最旧项），
+	// 防外部狂灌 followup 无界增长撑爆内存；淘汰经队列事件快照可见。
+	for len(a.queuedInputs) >= maxQueuedInputs {
+		idx := 0
+		for i, q := range a.queuedInputs {
+			if m := normalizeInputMode(q.Mode); m != InputModeSteer && m != InputModePreempt {
+				idx = i
+				break
+			}
+		}
+		a.queuedInputs = append(a.queuedInputs[:idx], a.queuedInputs[idx+1:]...)
+		a.droppedQueued.Add(1)
+	}
 	a.queuedInputs = append(a.queuedInputs, item)
 	n := len(a.queuedInputs)
 	snap := a.cloneQueueLocked()
@@ -623,4 +639,12 @@ func (a *Agent) wrapInterruptError(err error) error {
 		return fmt.Errorf("%w: %s (%w)", ErrInterrupted, reason, base)
 	}
 	return fmt.Errorf("%w (%w)", ErrInterrupted, base)
+}
+
+// DroppedQueuedInputs 返回因队列满被淘汰的排队输入总数。
+func (a *Agent) DroppedQueuedInputs() int64 {
+	if a == nil {
+		return 0
+	}
+	return a.droppedQueued.Load()
 }

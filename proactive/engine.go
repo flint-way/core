@@ -21,8 +21,9 @@ type Config struct {
 	Gate GateConfig
 	// ContextProvider 记忆/目标上下文注入点，可为 nil。
 	ContextProvider ContextProvider
-	// Store 投递历史存储；为 nil 时用 NewMemoryStore(1000)。
-	// 宿主可注入 SQLite 实现以跨重启保留去重/限频状态。
+	// Store 投递历史存储；为 nil 时用 NewMemoryStore(1000)（重启即失）。
+	// 宿主应注入 NewFileStore 或 SQLite 实现以跨重启保留去重/限频
+	// 状态，否则重启后同一内容/DedupKey 会被重复投递。
 	Store Store
 	// OnEvent 审计事件回调，同步调用；不应阻塞、不要在其中调用 Stop。
 	OnEvent func(Event)

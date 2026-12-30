@@ -211,6 +211,9 @@ type ActorResult struct {
 // ActorRunner 定义单个 Actor 的执行体回调。
 type ActorRunner func(ctx context.Context, spec SpawnSpec, mb *Mailbox, board *TaskBoard) (string, error)
 
+// maxCoordinatorResults 是 Coordinator 结果表上限（FIFO 淘汰）。
+const maxCoordinatorResults = 256
+
 // Coordinator 管理动态 Actor 群组的生成、通信、级联抢占与等待收敛。
 type Coordinator struct {
 	rootRunID string
@@ -219,10 +222,11 @@ type Coordinator struct {
 	roles     *RoleRegistry
 	runner    ActorRunner
 
-	mu      sync.Mutex
-	cancels map[string]context.CancelFunc
-	results map[string]ActorResult
-	wg      sync.WaitGroup
+	mu           sync.Mutex
+	cancels      map[string]context.CancelFunc
+	results      map[string]ActorResult
+	resultsOrder []string // 插入序，供结果表有界 FIFO 淘汰
+	wg           sync.WaitGroup
 }
 
 // NewCoordinator 创建动态 Actor 协同协调器。
@@ -283,12 +287,21 @@ func (c *Coordinator) Spawn(ctx context.Context, spec SpawnSpec) (string, error)
 			}
 		}
 		c.mu.Lock()
+		if _, exists := c.results[spec.AgentID]; !exists {
+			c.resultsOrder = append(c.resultsOrder, spec.AgentID)
+		}
 		c.results[spec.AgentID] = ActorResult{
 			AgentID: spec.AgentID,
 			Role:    spec.Role,
 			Status:  status,
 			Output:  out,
 			Err:     err,
+		}
+		// 结果表有界：超限 FIFO 淘汰最旧结果，防长驻 Coordinator 无界增长。
+		for len(c.results) > maxCoordinatorResults && len(c.resultsOrder) > 0 {
+			oldest := c.resultsOrder[0]
+			c.resultsOrder = c.resultsOrder[1:]
+			delete(c.results, oldest)
 		}
 		c.mu.Unlock()
 	}()

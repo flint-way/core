@@ -116,21 +116,21 @@ func (f ContextProviderFunc) Provide(ctx context.Context, w Wakeup) (string, err
 
 // Delivery 是一次实际投递给用户的通知。
 type Delivery struct {
-	ID    string
-	Title string
-	Body  string
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
 	// Source 是来源触发源 ID（手动触发时为 "manual" 或 Wakeup.TriggerID）。
-	Source string
+	Source string `json:"source"`
 	// Kind 是触发源类型，见 Wakeup.Kind。
-	Kind string
+	Kind string `json:"kind"`
 	// WakeupID 是产生本次投递的唤醒 ID。
-	WakeupID string
+	WakeupID string `json:"wakeup_id"`
 	// DedupKey 透传 Wakeup.DedupKey。
-	DedupKey string
+	DedupKey string `json:"dedup_key,omitempty"`
 	// Hash 是 Body 规范化（TrimSpace）后的 SHA-256 十六进制摘要，供门控去重。
-	Hash      string
-	CreatedAt time.Time
-	Metadata  map[string]string
+	Hash      string            `json:"hash"`
+	CreatedAt time.Time         `json:"created_at"`
+	Metadata  map[string]string `json:"metadata,omitempty"`
 }
 
 // Clone 返回 Delivery 的深拷贝。

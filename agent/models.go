@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/charmbracelet/log"
 	"github.com/flint-way/core/platform"
 	"io"
 	"net/http"
@@ -418,6 +419,9 @@ func (a *Agent) EnableModelStore(path string) error {
 	if path == "" {
 		path = filepath.Join(platform.ConfigDir(), "models.json")
 	}
+	// 存量文件可能由旧版本以 0644/0755 写出（含 APIKey 明文）：
+	// 加载时先收紧，不必等下一次保存（与 app securePrivateFile 同口径）。
+	secureModelStoreFile(path)
 
 	raw, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -690,11 +694,44 @@ func writeModelStoreFile(path string, data []byte) error {
 	if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
 		return fmt.Errorf("写入模型临时文件失败: %w", err)
 	}
+	// WriteFile 对已存在的 tmp 不改权限（上次崩溃残留的 0644 tmp 会被
+	// rename 成 0644 的 models.json），落盘前显式收紧。
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("收紧模型临时文件权限失败: %w", err)
+	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("保存模型配置文件失败: %w", err)
 	}
+	// MkdirAll 不改已存在目录的权限，存量 0755 配置目录在此修正。
+	secureModelStoreFile(path)
 	return nil
+}
+
+// secureModelStoreFile 把已有的 models.json 收紧为 0600、其 flintway
+// 配置目录收紧为 0700（旧版本以 0644/0755 写出的存量文件在加载/保存
+// 时修正）。models.json 含 APIKey 明文，文件权限是唯一屏障。只动名为
+// .flintway/flintway 的目录，避免误改用户自选路径的目录权限；文件本身
+// 无论放哪都收紧。Windows 上 Chmod 仅映射只读位、无害；失败只记日志
+// 不阻断加载/保存（与 app securePrivateFile 同口径）。
+func secureModelStoreFile(path string) {
+	if path == "" {
+		return
+	}
+	if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(path, 0o600); err != nil {
+			log.Warn("收紧模型配置文件权限失败", "path", path, "err", err)
+		}
+	}
+	dir := filepath.Dir(path)
+	if base := filepath.Base(dir); base == ".flintway" || base == "flintway" {
+		if info, err := os.Stat(dir); err == nil && info.Mode().Perm()&0o077 != 0 {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				log.Warn("收紧模型配置目录权限失败", "path", dir, "err", err)
+			}
+		}
+	}
 }
 
 // redactAPIKey 避免上游错误正文把 API Key 明文回显到前端与日志。

@@ -28,5 +28,5 @@ func (a *Agent) ReplayPolicyHistory() (*PolicyReplayReport, error) {
 	if a == nil {
 		return nil, fmt.Errorf("agent is nil")
 	}
-	return replay.ReplayAuditPolicy(a.auditPath(), a.WorkDir, a.riskyTools)
+	return replay.ReplayAuditPolicy(a.auditPath(), a.WorkDir, a.riskyToolsSnapshot())
 }
