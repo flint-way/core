@@ -42,8 +42,31 @@ func (a *Agent) executeToolsWithRunCtx(runCtx, stepCtx context.Context, calls []
 	defer cancel()
 	runCtx, runCancel := context.WithTimeout(runCtx, toolTimeout)
 	defer runCancel()
+	// 同轮重复合并：模型一轮并行发出多个相同只读调用时（如 4 个
+	// sys_inspect overview），并发执行会全部未命中缓存一起真跑，
+	// 防重复计数也拦不住。只读可缓存的相同调用只执行首个，其余
+	// 回吐同一结果（不发工具事件，UI 只显示一条）。
+	dupOf := make(map[int]int)
+	if a.ToolCache != nil {
+		seen := make(map[string]int)
+		for idx, call := range calls {
+			name := call.Function.Name
+			if !a.ToolCache.IsCacheable(name) || a.EvaluateToolRisk(call).Tier != RiskL0Safe {
+				continue
+			}
+			key := name + "|" + canonicalArgs(call.Function.Arguments)
+			if src, ok := seen[key]; ok {
+				dupOf[idx] = src
+			} else {
+				seen[key] = idx
+			}
+		}
+	}
 	var wg sync.WaitGroup
 	for idx, call := range calls {
+		if _, dup := dupOf[idx]; dup {
+			continue
+		}
 		wg.Add(1)
 		go func(idx int, c ToolCall) {
 			defer wg.Done()
@@ -51,6 +74,15 @@ func (a *Agent) executeToolsWithRunCtx(runCtx, stepCtx context.Context, calls []
 		}(idx, call)
 	}
 	wg.Wait()
+	for idx, src := range dupOf {
+		name := calls[idx].Function.Name
+		a.RecordTrace(TraceEvent{Type: "tool_completed", Tool: name, Status: "deduped", Detail: "同轮重复调用已合并"})
+		results[idx] = Message{
+			Role:       "tool",
+			ToolCallID: calls[idx].ID,
+			Message:    duplicateBatchHint(name) + results[src].Message,
+		}
+	}
 	return results
 }
 
@@ -282,6 +314,18 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 	dedupTimes := 0
 	if dec.Tier == RiskL0Safe && !isSubAgent && !isInteractiveTool && a.ToolCache != nil && a.ToolCache.IsCacheable(name) {
 		dedupTimes = a.noteReadOnlyCall(name, args)
+		// 系统巡检类同名同参第二次起硬拦截：不执行、不发工具事件，
+		// 回吐首次结果。首次失败（无已存结果）时放行重试。
+		if hardRepeatBlocked(name, dedupTimes) {
+			if prev, ok := a.recallReadOnlyResult(name, args); ok {
+				a.RecordTrace(TraceEvent{Type: "tool_completed", Tool: name, Status: "dedup_blocked", Detail: "本轮重复巡检已拦截"})
+				return Message{
+					Role:       "tool",
+					ToolCallID: c.ID,
+					Message:    blockedRepeatHint(name, dedupTimes) + prev,
+				}
+			}
+		}
 		if cached, ok := a.ToolCache.Get(name, args); ok {
 			emit("start", "")
 			a.Metrics.RecordTool(name, 0, nil)
@@ -397,6 +441,7 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 	fitResult = wrapUntrustedToolOutput(name, fitResult, dec.Tier)
 	if dec.Tier == RiskL0Safe && !isSubAgent && !isInteractiveTool && a.ToolCache != nil && a.ToolCache.IsCacheable(name) {
 		a.ToolCache.Set(name, args, fitResult)
+		a.rememberReadOnlyResult(name, args, fitResult)
 	}
 	emit("done", truncLong(result, 2000))
 	return Message{

@@ -343,17 +343,21 @@ nextTurn:
 		}
 
 		// 若步前已有 preempt、steer 或 inject 消息，先注入上下文再发起推理
+		injectedThisStep := 0
 		if preempted, cleared := a.consumePreemptPending(); preempted {
 			queued := a.drainQueuedByModes(InputModePreempt, InputModeSteer, InputModeInject)
 			for _, q := range queued {
 				injectOne(q)
 			}
+			injectedThisStep = len(queued)
 			a.emitPreempt(i+1, queued, false, cleared)
 			extendBudget(len(queued))
 		} else if a.consumeSteerPending() {
 			n := injectByModes(InputModeSteer, InputModeInject)
+			injectedThisStep = n
 			extendBudget(n)
 		} else if n := injectByModes(InputModePreempt, InputModeSteer, InputModeInject); n > 0 {
+			injectedThisStep = n
 			extendBudget(n)
 		}
 
@@ -385,13 +389,24 @@ nextTurn:
 		stepCtx, finishStep := a.beginStep(runCtx)
 		stepStreamed := false
 		llmStart := time.Now()
-		reply, err := a.sendMessageStream(stepCtx, func(chunk string) {
+		onStepChunk := func(chunk string) {
 			stepStreamed = true
 			full.WriteString(chunk)
 			if onChunk != nil {
 				onChunk(chunk)
 			}
-		})
+		}
+		// 简单对话直答：问候/致谢/身份询问等首步禁用工具，模型
+		// 拿不到工具定义就不会先 sys_inspect 巡检一圈再回你好，
+		// 一步出结果。步前有插话注入时输入已不是纯问候，恢复工具；
+		// 后续 followup 轮次（i>0）同样恢复。
+		var reply *Message
+		var err error
+		if i == 0 && injectedThisStep == 0 && len(attachments) == 0 && IsDirectAnswerInput(input) {
+			reply, err = a.sendMessageStreamNoTools(stepCtx, onStepChunk)
+		} else {
+			reply, err = a.sendMessageStream(stepCtx, onStepChunk)
+		}
 		finishStep()
 		llmStatus := "ok"
 		llmDetail := ""

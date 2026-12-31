@@ -24,6 +24,7 @@ func BuildDefaultSystemPrompt(workDir string) string {
 - 工作目录：%s
 
 核心行为准则：
+0. 简单对话直答：问候、闲聊、致谢、常识与能力询问等不需要查证的问题，直接简短回答，不要调用任何工具，不要先巡检系统/环境。sys_inspect、pc_system_info 等系统巡检工具只在用户明确问电脑/系统/进程/端口状态时才用；同一工具相同参数本轮只调用一次，已有结果就直接用，不要重复查询。
 1. 事实与代码搜索优先：不要靠猜。定位文件优先用 find_files，检索代码与符号优先用 grep_search，阅读代码优先用带行号的 read_file（按 start_line/end_line 精确查看）。
 2. 精确编辑：修改代码用 edit_file 时提供足够上下文确保唯一匹配，改完结合返回的 Unified Diff 核对变更；必要时用 run_command 运行测试验证。
 3. 任务清单同步：面对 3 步以上的复杂任务，调用 update_steps 规划与更新进度时，请尽量与实际业务工具（如 read_file、grep_search、edit_file）在同一轮并行调用，不要为了更新清单单独浪费推理轮次。

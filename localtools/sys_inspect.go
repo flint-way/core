@@ -31,7 +31,7 @@ func (s *SysInspect) Metadata() tool.ToolMetadata {
 func (s *SysInspect) Definition() tool.ToolDefinition {
 	return tool.ToolDefinition{
 		Name:        "sys_inspect",
-		Description: "本机系统巡检（仅 CLI/桌面端可用，只读免审批）。支持 action='overview'（系统/CPU/用户/目录）、'ports'（监听端口）、'processes'（进程列表）、'env'（脱敏环境变量）。",
+		Description: "本机系统巡检（仅 CLI/桌面端可用，只读免审批）。仅当用户明确询问操作系统/主机/端口/进程/环境变量时才调用，问候闲聊和一般问题不要调用，同一参数不要重复调用。支持 action='overview'（系统/CPU/用户/目录）、'ports'（监听端口）、'processes'（进程列表）、'env'（脱敏环境变量）。",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
