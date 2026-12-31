@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/flint-way/core/presenter"
 	"github.com/flint-way/core/types"
 )
 
@@ -326,7 +327,11 @@ type Bundle struct {
 	Evals       EvalStore
 	Audit       AuditSink
 	Traces      TraceSink
-	Closer      io.Closer
+	// Presenter 是 TurnViewSnapshot 快照存储（presenter 语义
+	// 投影落盘）；nil 表示未装配，agent 启用 presenter 时
+	// 可另行注入。sqlite/mem 实现均已装配。
+	Presenter presenter.SnapshotStore
+	Closer    io.Closer
 }
 
 // Close 释放底层存储资源（如 SQLite 连接）。

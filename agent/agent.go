@@ -142,6 +142,11 @@ type Agent struct {
 	// Events 统一事件总线（广播推理、工具、状态、队列、容灾与轨迹事件，保留各 On* 回调兼容）。
 	Events *EventBus `json:"-"`
 
+	// presenter 语义投影产生端桥（EnablePresenter 后非空，
+	// 见 presenter_bridge.go）；presenterMu 只保护指针本身。
+	presenterMu sync.Mutex
+	presenter   *PresenterBridge
+
 	// Tasks 后台命令与守护进程管理器。
 	Tasks *TaskManager `json:"-"`
 

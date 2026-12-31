@@ -54,13 +54,17 @@ func (a *Agent) ExitPlanMode(ctx context.Context, plan string) (bool, string) {
 	a.runModeMu.Unlock()
 
 	a.emitEvent(EventPlan, map[string]interface{}{"mode": ModePlan, "phase": "plan_ready", "plan": plan})
+	planApprovalID := a.presenterPlanApprovalRequested(plan)
 
 	if ih, ok := a.canApprovePlan(); ok {
 		approved, feedback := ih.ApprovePlan(ctx, plan)
+		a.presenterPlanApprovalResolved(planApprovalID, approved, feedback)
 		if !approved {
 			a.emitEvent(EventPlan, map[string]interface{}{"mode": ModePlan, "phase": "rejected", "feedback": feedback})
 			return false, feedback
 		}
+	} else {
+		a.presenterPlanApprovalResolved(planApprovalID, true, "未挂载计划审批通道，自动批准")
 	}
 
 	_ = a.SetRunMode(ModeExecute)

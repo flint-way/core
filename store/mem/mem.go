@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/flint-way/core/presenter"
 	"github.com/flint-way/core/store"
 )
 
@@ -25,6 +26,7 @@ type Store struct {
 	evalResults map[string][]*store.EvalResultRecord
 	audits      []*store.AuditRecord
 	traces      map[string][]*store.TraceRecord
+	presenter   *presenter.MemoryStore
 }
 
 // New 创建空内存存储实例。
@@ -52,6 +54,12 @@ func NewBundle() store.Bundle {
 
 // Bundle 返回聚合全部领域接口的 store.Bundle。
 func (s *Store) Bundle() store.Bundle {
+	s.mu.Lock()
+	if s.presenter == nil {
+		s.presenter = presenter.NewMemoryStore()
+	}
+	pres := s.presenter
+	s.mu.Unlock()
 	return store.Bundle{
 		Sessions:    &sessionStore{s: s},
 		Runs:        &runStore{s: s},
@@ -63,6 +71,7 @@ func (s *Store) Bundle() store.Bundle {
 		Evals:       &evalStore{s: s},
 		Audit:       &auditSink{s: s},
 		Traces:      &traceSink{s: s},
+		Presenter:   pres,
 	}
 }
 

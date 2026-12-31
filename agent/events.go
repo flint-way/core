@@ -29,6 +29,7 @@ const (
 	EventSchedule      = events.EventSchedule
 	EventPreempt       = events.EventPreempt
 	EventQueueDeferred = events.EventQueueDeferred
+	EventPresenter     = events.EventPresenter
 )
 
 // PreemptItem 是 PreemptEventData.Items 的一项：本次抢占从队列

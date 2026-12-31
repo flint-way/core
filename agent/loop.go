@@ -109,6 +109,7 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 	a.resetSeenReadOnlyCalls()
 	runCtx, finishRun := a.beginRun(ctx)
 	defer finishRun()
+	a.presenterTurnStarted(input)
 
 	stopReason := "completed"
 	defer func() {
@@ -140,6 +141,10 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 			}
 		}
 	}()
+
+	// presenter 轮次收口：注册在 queue_deferred 出口检查之前，
+	// 故在其之后执行——deferred 标记先入投影，快照再冻结落盘。
+	defer a.presenterTurnFinished(input, &finalOut, &finalErr, &stopReason)
 
 	// 出口队列检查：无论从哪个出口结束（模型错误、步数/时长/
 	// 死循环软着陆、中断、token/美元预算、panic 恢复、正常完成

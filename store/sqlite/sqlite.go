@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/flint-way/core/presenter"
 	"github.com/flint-way/core/store"
 	_ "modernc.org/sqlite"
 )
@@ -20,6 +21,24 @@ type Option func(*options)
 type options struct {
 	auditJSONLPath string
 	traceJSONLDir  string
+	// presenterMaxBytes 是单份 TurnViewSnapshot 的字节预算
+	// （超限先瘦身、仍超叫停报错）；<=0 用默认值。
+	presenterMaxBytes int
+	// presenterRefResolver 判断快照引用指向的原始内容是否
+	// 仍存在；读出时悬空引用降级标记（不回写）。
+	presenterRefResolver presenter.RefResolver
+}
+
+// WithPresenterMaxBytes 设置单份 presenter 快照字节预算。
+func WithPresenterMaxBytes(n int) Option {
+	return func(o *options) { o.presenterMaxBytes = n }
+}
+
+// WithPresenterRefResolver 设置快照引用悬空判定（原始内容
+// 清理策略与快照解耦：resolver 返回 false 的引用读出时
+// 标记 Missing 并清空预览，端侧渲染占位）。
+func WithPresenterRefResolver(r presenter.RefResolver) Option {
+	return func(o *options) { o.presenterRefResolver = r }
 }
 
 // WithAuditJSONL 在写入 SQLite audit_logs 的同时，追加写入 JSONL 文件。
@@ -115,6 +134,7 @@ func (s *Store) Bundle() store.Bundle {
 		Evals:       &evalStore{s: s},
 		Audit:       &auditSink{s: s},
 		Traces:      &traceSink{s: s},
+		Presenter:   s.PresenterSnapshots(),
 		Closer:      s,
 	}
 }

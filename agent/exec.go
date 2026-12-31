@@ -263,8 +263,11 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 			} else {
 				emit("confirm", dec.Tier+":"+dec.Reason)
 				a.RecordTrace(TraceEvent{Type: "approval_requested", Tool: name, Status: dec.Tier, Detail: dec.Reason})
+				approvalID := a.presenterApprovalRequested(c, dec)
 				a.setRunPhase(RunPhaseWaitingConfirm, 0, 0, []string{name})
 				approved, reason := ih.ConfirmTool(ctx, c)
+				a.presenterApprovalResolved(approvalID, approved, reason, ctx.Err() != nil,
+					approved && mode == PermissionFast && dec.Tier == RiskL1Elevated)
 				a.setRunPhase(RunPhaseTooling, 0, 0, []string{name})
 				if approved && mode == PermissionFast && dec.Tier == RiskL1Elevated {
 					a.GrantFastL1ForSession()

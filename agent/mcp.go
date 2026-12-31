@@ -320,6 +320,9 @@ func (a *Agent) Close() error {
 	if a.Tasks != nil {
 		a.Tasks.KillAll()
 	}
+	if b := a.Presenter(); b != nil {
+		b.Close()
+	}
 	a.mcpMu.Lock()
 	clients := a.mcpClients
 	a.mcpClients = nil

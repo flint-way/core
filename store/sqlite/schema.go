@@ -176,4 +176,26 @@ CREATE TABLE IF NOT EXISTS traces (
 	created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_traces_run_step ON traces(run_id, step ASC, created_at ASC);
+
+-- TurnViewSnapshot：presenter 语义投影快照。引用制——
+-- snapshot_json 只存状态枚举 + 引用 ID/截断预览，不存正文
+-- 副本；正文在 messages 等原始存储中，引用悬空时读端降级
+-- 占位。schema_version 与 JSON 内一致，冗余成列供迁移/巡检；
+-- snapshot_bytes/body_bytes 供体积叫停统计（平均比 > 2 叫停）。
+CREATE TABLE IF NOT EXISTS turn_view_snapshots (
+	turn_id TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL DEFAULT '',
+	run_id TEXT NOT NULL DEFAULT '',
+	schema_version INTEGER NOT NULL,
+	revision INTEGER NOT NULL DEFAULT 0,
+	outcome TEXT NOT NULL DEFAULT '',
+	tombstone INTEGER NOT NULL DEFAULT 0,
+	snapshot_bytes INTEGER NOT NULL DEFAULT 0,
+	body_bytes INTEGER NOT NULL DEFAULT 0,
+	snapshot_json TEXT NOT NULL,
+	started_at TEXT NOT NULL DEFAULT '',
+	finished_at TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turn_snapshots_session ON turn_view_snapshots(session_id, started_at ASC, turn_id ASC);
 `

@@ -39,13 +39,16 @@ type Config struct {
 	HTTPClient          *http.Client
 	Providers           []provider.Provider
 	Stores              store.Bundle
-	Interaction         InteractionHandler
-	Tools               []tool.Tool
-	RunMiddlewares      []RunMiddleware
-	ModelMiddlewares    []ModelMiddleware
-	ToolMiddlewares     []ToolMiddleware
-	CostLimits          *CostLimits
-	PricingFile         string
+	// Presenter 非空时构造后自动启用 presenter 语义投影桥
+	// （三端共用 TurnView/Patch/快照，见 presenter_bridge.go）。
+	Presenter        *PresenterConfig
+	Interaction      InteractionHandler
+	Tools            []tool.Tool
+	RunMiddlewares   []RunMiddleware
+	ModelMiddlewares []ModelMiddleware
+	ToolMiddlewares  []ToolMiddleware
+	CostLimits       *CostLimits
+	PricingFile      string
 }
 
 // Option 用于以声明式方式配置 Agent。
@@ -169,6 +172,9 @@ func New(opts ...Option) (*Agent, error) {
 		if err := ag.registry.Register(t); err != nil {
 			return nil, fmt.Errorf("register tool %s: %w", t.Definition().Name, err)
 		}
+	}
+	if cfg.Presenter != nil {
+		ag.EnablePresenter(*cfg.Presenter)
 	}
 	return ag, nil
 }
@@ -327,6 +333,17 @@ func WithCompactionWaterlines(triggerRatio, targetRatio float64) Option {
 func WithStores(bundle store.Bundle) Option {
 	return func(c *Config) error {
 		c.Stores = bundle
+		return nil
+	}
+}
+
+// WithPresenter 启用 presenter 语义投影产生端：离散 agent
+// 事件归约成三端共用 TurnView/Patch，轮次结束快照落盘
+// （Store 缺省取 Stores.Presenter）。不设置则零行为变化。
+func WithPresenter(cfg PresenterConfig) Option {
+	return func(c *Config) error {
+		cp := cfg
+		c.Presenter = &cp
 		return nil
 	}
 }

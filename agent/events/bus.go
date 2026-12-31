@@ -36,6 +36,10 @@ const (
 	// 输入（followup 等）：随事件回吐全部剩余项，上层据此决定
 	// 是否自动开启下一轮，绝不让排队消息静默消失。
 	EventQueueDeferred EventType = "queue_deferred"
+	// EventPresenter 携带 presenter 语义投影增量
+	// （agent.PresenterUpdate：Patch/Reset 全量/快照）。
+	// 仅在 Agent.EnablePresenter 后发布；未启用时事件流不变。
+	EventPresenter EventType = "presenter"
 )
 
 // RetryEventData 携带同模型请求重试事件的负载。

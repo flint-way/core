@@ -7,6 +7,7 @@ import (
 	"github.com/flint-way/core/tool"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -408,9 +409,24 @@ func multiEditPaths(args map[string]interface{}) []string {
 	return out
 }
 
+// isWindowsAbsPath 识别 Windows 绝对路径（盘符 X:\、X:/ 或 UNC \\host\share）。
+// 非 Windows 上 filepath 不认这类路径，会把 C:\Windows\win.ini 当工作区内相对
+// 文件名拼进去，导致策略判定（及跨机回放 Windows 审计）把区外访问误判为区内。
+func isWindowsAbsPath(p string) bool {
+	if strings.HasPrefix(p, `\\`) {
+		return true
+	}
+	return len(p) >= 3 &&
+		((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) &&
+		p[1] == ':' && (p[2] == '\\' || p[2] == '/')
+}
+
 func isInsideWorkDir(workDir, p string) bool {
 	if strings.TrimSpace(p) == "" {
 		return true
+	}
+	if runtime.GOOS != "windows" && isWindowsAbsPath(p) {
+		return false
 	}
 	p = platform.ExpandHome(p)
 	if workDir == "" {
@@ -440,7 +456,9 @@ func isForbiddenCredentialPath(p string) bool {
 	if strings.TrimSpace(p) == "" {
 		return false
 	}
-	norm := strings.ToLower(filepath.ToSlash(platform.ExpandHome(p)))
+	// 手动把反斜杠归一为斜杠：filepath.ToSlash 在非 Windows 上不转换 \，
+	// C:\Windows\System32\config\SAM 这类路径的标记会匹配不上。
+	norm := strings.ToLower(strings.ReplaceAll(platform.ExpandHome(p), `\`, "/"))
 	forbiddenMarkers := []string{
 		"/.ssh/id_",
 		"/.ssh/pem",
@@ -462,7 +480,7 @@ func isSensitiveEnvOrSecretFile(p string) bool {
 	if strings.TrimSpace(p) == "" {
 		return false
 	}
-	base := strings.ToLower(filepath.Base(p))
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(p, `\`, "/")))
 	if base == ".env" || strings.HasPrefix(base, ".env.") {
 		return true
 	}

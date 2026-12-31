@@ -73,13 +73,17 @@ func (t *AskUserTool) Execute(ctx context.Context, argument string) (string, err
 	}
 
 	t.agent.emitEvent(EventAskUser, req)
+	askID := t.agent.presenterAskRequested(req)
 
 	ih, ok := t.agent.canAskUser()
 	if !ok {
+		t.agent.presenterAskResolved(askID, req, AskUserResponse{},
+			fmt.Errorf("当前端未挂载交互式提问通道"))
 		return `{"status":"unavailable","message":"当前端未挂载交互式提问通道，请在正文中使用简洁问题向用户确认。"}`, nil
 	}
 
 	resp, err := ih.AskUser(ctx, req)
+	t.agent.presenterAskResolved(askID, req, resp, err)
 	if err != nil {
 		return "", fmt.Errorf("等待用户回答失败: %w", err)
 	}

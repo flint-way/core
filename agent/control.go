@@ -130,6 +130,7 @@ func (a *Agent) Enqueue(req EnqueueRequest) (QueuedInput, int) {
 	a.queueMu.Lock()
 	// 队列有界：满时淘汰最旧的非 steer/preempt 项（无则淘汰最旧项），
 	// 防外部狂灌 followup 无界增长撑爆内存；淘汰经队列事件快照可见。
+	var evicted []string
 	for len(a.queuedInputs) >= maxQueuedInputs {
 		idx := 0
 		for i, q := range a.queuedInputs {
@@ -138,6 +139,7 @@ func (a *Agent) Enqueue(req EnqueueRequest) (QueuedInput, int) {
 				break
 			}
 		}
+		evicted = append(evicted, a.queuedInputs[idx].ID)
 		a.queuedInputs = append(a.queuedInputs[:idx], a.queuedInputs[idx+1:]...)
 		a.droppedQueued.Add(1)
 	}
@@ -147,6 +149,8 @@ func (a *Agent) Enqueue(req EnqueueRequest) (QueuedInput, int) {
 	a.queueMu.Unlock()
 
 	a.notifyQueueChange(snap)
+	a.presenterQueueCleared(evicted...)
+	a.presenterQueued(item)
 	return item, n
 }
 
@@ -206,6 +210,7 @@ func (a *Agent) Preempt(msg string, atts []Attachment) (QueuedInput, bool) {
 
 	policy := a.GetMasterModePolicy()
 	cleared := 0
+	var clearedIDs []string
 	if policy.ClearStaleQueue {
 		a.queueMu.Lock()
 		if len(a.queuedInputs) > 0 {
@@ -215,11 +220,13 @@ func (a *Agent) Preempt(msg string, atts []Attachment) (QueuedInput, bool) {
 					kept = append(kept, q)
 				} else {
 					cleared++
+					clearedIDs = append(clearedIDs, q.ID)
 				}
 			}
 			a.queuedInputs = kept
 		}
 		a.queueMu.Unlock()
+		a.presenterQueueCleared(clearedIDs...)
 	}
 
 	item, _ := a.Enqueue(EnqueueRequest{
@@ -275,6 +282,7 @@ func (a *Agent) RemoveQueuedInput(id string) bool {
 	a.queueMu.Unlock()
 
 	a.notifyQueueChange(snap)
+	a.presenterQueueCleared(id)
 	return true
 }
 
@@ -285,10 +293,12 @@ func (a *Agent) UpdateQueuedInput(id, msg string) bool {
 		return false
 	}
 	a.queueMu.Lock()
+	var updatedItem QueuedInput
 	updated := false
 	for i := range a.queuedInputs {
 		if a.queuedInputs[i].ID == id {
 			a.queuedInputs[i].Message = msg
+			updatedItem = a.queuedInputs[i]
 			updated = true
 			break
 		}
@@ -301,6 +311,7 @@ func (a *Agent) UpdateQueuedInput(id, msg string) bool {
 	a.queueMu.Unlock()
 
 	a.notifyQueueChange(snap)
+	a.presenterQueued(updatedItem) // 重复入队回吐：归约更新预览
 	return true
 }
 
@@ -330,6 +341,7 @@ func (a *Agent) PromoteQueuedInput(id string) bool {
 	a.queueMu.Unlock()
 
 	a.notifyQueueChange(snap)
+	a.presenterQueued(item) // 模式提升为 steer（投影内位置不变）
 	a.triggerSteerCancel()
 	return true
 }
@@ -346,17 +358,26 @@ func (a *Agent) DrainQueuedInputs() []QueuedInput {
 	a.queueMu.Unlock()
 
 	a.notifyQueueChange(nil)
+	ids := make([]string, 0, len(out))
+	for _, q := range out {
+		ids = append(ids, q.ID)
+	}
+	a.presenterQueueCleared(ids...)
 	return out
 }
 
 // ClearQueuedInputs 清空待注入队列。
 func (a *Agent) ClearQueuedInputs() {
 	a.queueMu.Lock()
-	had := len(a.queuedInputs) > 0
+	ids := make([]string, 0, len(a.queuedInputs))
+	for _, q := range a.queuedInputs {
+		ids = append(ids, q.ID)
+	}
 	a.queuedInputs = nil
 	a.queueMu.Unlock()
-	if had {
+	if len(ids) > 0 {
 		a.notifyQueueChange(nil)
+		a.presenterQueueCleared(ids...)
 	}
 }
 
