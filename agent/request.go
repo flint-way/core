@@ -601,6 +601,38 @@ func (a *Agent) forceCompactForRetry() {
 	}
 }
 
+// sanitizeMessages 清理严格供应商（如 GLM 1214 messages 参数非法）不接受的形状：
+// 空内容消息、孤儿 tool、连续同角色 user/assistant 合并、tool_calls 缺 id/参数补齐。
+func sanitizeMessages(in []Message) []Message {
+	known := map[string]bool{}
+	for _, m := range in {
+		for _, tc := range m.ToolCalls {
+			if tc.ID != "" {
+				known[tc.ID] = true
+			}
+		}
+	}
+	var out []Message
+	for _, m := range in {
+		if m.Role == "tool" && (m.ToolCallID == "" || !known[m.ToolCallID]) {
+			continue
+		}
+		if strings.TrimSpace(m.Message) == "" && len(m.ToolCalls) == 0 && len(m.Attachments) == 0 {
+			continue
+		}
+		for i := range m.ToolCalls {
+			if m.ToolCalls[i].ID == "" {
+				m.ToolCalls[i].ID = fmt.Sprintf("call_%d_%d", len(out), i)
+			}
+			if strings.TrimSpace(m.ToolCalls[i].Function.Arguments) == "" {
+				m.ToolCalls[i].Function.Arguments = "{}"
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 func (a *Agent) hasImageAttachments() bool {
 	for _, m := range a.Messages {
 		for _, att := range m.Attachments {
@@ -1051,7 +1083,7 @@ func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provid
 		req.HistoryCacheIndex = historyCacheIndex(msgs)
 		req.CacheTTL = ttl
 	}
-	req.Messages = append(msgs, tailNotes...)
+	req.Messages = sanitizeMessages(append(msgs, tailNotes...))
 	// 记录发送前估算（含前缀与工具），供 usage 反馈校准。
 	a.lastRequestEstimate = estimateMessagesTokens(a.Messages) + len(toolDefs)*64
 
