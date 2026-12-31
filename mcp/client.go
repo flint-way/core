@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	einomcp "github.com/cloudwego/eino-ext/components/tool/mcp"
-	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/flint-way/core/tool"
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
@@ -87,8 +85,9 @@ var _ tool.MetadataProvider = (*ToolWrapper)(nil)
 
 // baseClient 是 stdio 与 Streamable HTTP 共用的客户端实现：
 // 传输层由 mark3labs/mcp-go client 构造（见 NewStdioClient /
-// NewHTTPClient），工具发现与调用经 eino-ext 的 mcp.GetTools
-// 适配为 eino InvokableTool 后再映射回 ToolSpec / 纯文本结果。
+// NewHTTPClient），工具发现与调用直接经 mcp-go 的 ListTools /
+// CallTool，不再绕 eino-ext 适配层（eino 解耦：本包零 eino 依赖，
+// InputSchema 经 Tool.InputSchemaJSON 取线缆原文，保真度亦更高）。
 type baseClient struct {
 	// reconnect 在会话过期（HTTP 404）时重建传输连接；stdio 为 nil。
 	reconnect func(ctx context.Context) (*client.Client, ServerInfo, error)
@@ -100,7 +99,7 @@ type baseClient struct {
 	conn       *client.Client
 	serverInfo ServerInfo
 	tools      []ToolSpec
-	einoTools  map[string]einotool.InvokableTool
+	knownTools map[string]struct{}
 	// generation 每次重连递增，用于判断并发调用遇到的 404
 	// 是否已被其他 goroutine 的重连解决。
 	generation int
@@ -122,59 +121,32 @@ func (c *baseClient) Tools() []ToolSpec {
 	return append([]ToolSpec(nil), c.tools...)
 }
 
-// callCapture 经 ctx 传递给 eino-ext 的 ToolCallResultHandler，
-// 捕获原始 CallToolResult：eino 工具的返回值是整个结果的 JSON，
-// 而 core Client.Call 的约定是只返回文本内容拼接、工具错误时
-// 以文本为错误信息，故需从原始结果还原。
-type callCapture struct {
-	result *mcpsdk.CallToolResult
-}
-
-type callCaptureKey struct{}
-
-func captureResult(ctx context.Context, _ string, result *mcpsdk.CallToolResult) (*mcpsdk.CallToolResult, error) {
-	if capture, ok := ctx.Value(callCaptureKey{}).(*callCapture); ok {
-		capture.result = result
-	}
-	return result, nil
-}
-
-// fetchEinoTools 经 eino-ext GetTools 发现工具，并映射为 ToolSpec。
-func fetchEinoTools(ctx context.Context, conn *client.Client) ([]ToolSpec, map[string]einotool.InvokableTool, error) {
-	baseTools, err := einomcp.GetTools(ctx, &einomcp.Config{
-		Cli:                   conn,
-		ToolCallResultHandler: captureResult,
-	})
+// fetchTools 经 mcp-go ListTools 发现工具，并映射为 ToolSpec 与已知工具名集合。
+func fetchTools(ctx context.Context, conn *client.Client) ([]ToolSpec, map[string]struct{}, error) {
+	listResult, err := conn.ListTools(ctx, mcpsdk.ListToolsRequest{})
 	if err != nil {
 		return nil, nil, err
 	}
-	specs := make([]ToolSpec, 0, len(baseTools))
-	byName := make(map[string]einotool.InvokableTool, len(baseTools))
-	for _, bt := range baseTools {
-		info, err := bt.Info(ctx)
-		if err != nil {
-			return nil, nil, fmt.Errorf("mcp: eino tool Info: %w", err)
-		}
-		def, _, err := tool.EinoToolInfoToDefinition(info)
-		if err != nil {
-			return nil, nil, err
-		}
-		params := def.Parameters
-		if params == nil {
-			params = map[string]any{}
+	specs := make([]ToolSpec, 0, len(listResult.Tools))
+	known := make(map[string]struct{}, len(listResult.Tools))
+	for _, t := range listResult.Tools {
+		params := map[string]any{}
+		if raw, err := t.InputSchemaJSON(); err == nil && len(raw) > 0 && string(raw) != "null" {
+			// 线缆原文可能是布尔 schema 等非对象形态；非对象时保留空 map，
+			// 与旧 eino 路径（ParamsOneOf 转 map、空 schema 为 {}）对齐。
+			_ = json.Unmarshal(raw, &params)
+			if params == nil {
+				params = map[string]any{}
+			}
 		}
 		specs = append(specs, ToolSpec{
-			Name:        def.Name,
-			Description: def.Description,
+			Name:        t.Name,
+			Description: t.Description,
 			InputSchema: params,
 		})
-		invokable, ok := bt.(einotool.InvokableTool)
-		if !ok {
-			return nil, nil, fmt.Errorf("mcp: eino tool %q is not invokable", def.Name)
-		}
-		byName[def.Name] = invokable
+		known[t.Name] = struct{}{}
 	}
-	return specs, byName, nil
+	return specs, known, nil
 }
 
 func (c *baseClient) RefreshTools(ctx context.Context) ([]ToolSpec, error) {
@@ -189,7 +161,7 @@ func (c *baseClient) refreshToolsLocked(ctx context.Context) ([]ToolSpec, error)
 	if err != nil {
 		return nil, err
 	}
-	specs, byName, err := fetchEinoTools(ctx, conn)
+	specs, known, err := fetchTools(ctx, conn)
 	if err != nil && c.reconnect != nil && errors.Is(err, transport.ErrSessionTerminated) {
 		if rerr := c.reconnectLocked(ctx); rerr != nil {
 			return nil, rerr
@@ -198,14 +170,14 @@ func (c *baseClient) refreshToolsLocked(ctx context.Context) ([]ToolSpec, error)
 		if err != nil {
 			return nil, err
 		}
-		specs, byName, err = fetchEinoTools(ctx, conn)
+		specs, known, err = fetchTools(ctx, conn)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("mcp: tools/list: %w", err)
 	}
 	c.mu.Lock()
 	c.tools = specs
-	c.einoTools = byName
+	c.knownTools = known
 	c.mu.Unlock()
 	return append([]ToolSpec(nil), specs...), nil
 }
@@ -219,7 +191,7 @@ func (c *baseClient) currentConn() (*client.Client, error) {
 	return c.conn, nil
 }
 
-// reconnectLocked 重建传输连接并把 eino 工具重新绑定到新连接。
+// reconnectLocked 重建传输连接并在新连接上重新发现工具。
 // 工具规格（Tools() 可见）不在此更新，保持旧行为：会话过期重连
 // 只恢复调用能力，规格仍待显式 RefreshTools 刷新。
 // 调用方须持有 refreshMu。
@@ -228,7 +200,7 @@ func (c *baseClient) reconnectLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, byName, err := fetchEinoTools(ctx, conn)
+	_, known, err := fetchTools(ctx, conn)
 	if err != nil {
 		_ = conn.Close()
 		return fmt.Errorf("mcp: tools/list: %w", err)
@@ -237,7 +209,7 @@ func (c *baseClient) reconnectLocked(ctx context.Context) error {
 	old := c.conn
 	c.conn = conn
 	c.serverInfo = info
-	c.einoTools = byName
+	c.knownTools = known
 	c.generation++
 	c.mu.Unlock()
 	if old != nil {
@@ -263,70 +235,65 @@ func (c *baseClient) ensureReconnected(ctx context.Context, staleGeneration int)
 	return c.reconnectLocked(ctx)
 }
 
-func (c *baseClient) lookupTool(name string) (einotool.InvokableTool, int, bool) {
+// connForCall 返回当前连接与 generation；工具未在已发现列表中时 ok=false。
+func (c *baseClient) connForCall(name string) (*client.Client, int, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	t, ok := c.einoTools[name]
-	return t, c.generation, ok
+	if c.closed {
+		return nil, c.generation, false
+	}
+	_, ok := c.knownTools[name]
+	return c.conn, c.generation, ok
 }
 
 func (c *baseClient) Call(ctx context.Context, name string, arguments map[string]any) (string, error) {
 	if strings.TrimSpace(name) == "" {
 		return "", fmt.Errorf("mcp: tool name is empty")
 	}
-	argumentsJSON := "{}"
-	if len(arguments) > 0 {
-		raw, err := json.Marshal(arguments)
-		if err != nil {
-			return "", fmt.Errorf("mcp: call tool %s: %w", name, err)
-		}
-		argumentsJSON = string(raw)
+	if arguments == nil {
+		arguments = map[string]any{}
 	}
 
-	invokable, generation, ok := c.lookupTool(name)
+	conn, generation, ok := c.connForCall(name)
 	if !ok {
 		// 工具不在已发现列表中时先刷新一次（服务端可能新增了工具）。
 		if _, err := c.RefreshTools(ctx); err != nil {
 			return "", err
 		}
-		invokable, generation, ok = c.lookupTool(name)
+		conn, generation, ok = c.connForCall(name)
 		if !ok {
 			return "", fmt.Errorf("mcp: call tool %s: tool not found", name)
 		}
 	}
 
-	out, err := invokeEinoTool(ctx, invokable, name, argumentsJSON)
+	out, err := callTool(ctx, conn, name, arguments)
 	if err != nil && c.reconnect != nil && errors.Is(err, transport.ErrSessionTerminated) {
 		if rerr := c.ensureReconnected(ctx, generation); rerr != nil {
 			return "", rerr
 		}
-		invokable, _, ok = c.lookupTool(name)
+		conn, _, ok = c.connForCall(name)
 		if !ok {
 			return "", fmt.Errorf("mcp: call tool %s: tool not found", name)
 		}
-		out, err = invokeEinoTool(ctx, invokable, name, argumentsJSON)
+		out, err = callTool(ctx, conn, name, arguments)
 	}
 	return out, err
 }
 
-// invokeEinoTool 经 eino InvokableTool 调用，并把结果还原为
-// core 约定的纯文本（见 callCapture）。
-func invokeEinoTool(ctx context.Context, invokable einotool.InvokableTool, name, argumentsJSON string) (string, error) {
-	capture := &callCapture{}
-	_, err := invokable.InvokableRun(context.WithValue(ctx, callCaptureKey{}, capture), argumentsJSON)
-	if capture.result != nil {
-		text := extractSDKContentText(capture.result.Content)
-		if capture.result.IsError {
-			return "", fmt.Errorf("mcp: tool %s error: %s", name, text)
-		}
-		if err == nil {
-			return text, nil
-		}
-	}
+// callTool 经 mcp-go CallTool 调用，并把结果还原为 core 约定的纯文本：
+// 只拼接文本内容，工具 IsError 时以文本为错误信息。
+func callTool(ctx context.Context, conn *client.Client, name string, arguments map[string]any) (string, error) {
+	result, err := conn.CallTool(ctx, mcpsdk.CallToolRequest{
+		Params: mcpsdk.CallToolParams{Name: name, Arguments: arguments},
+	})
 	if err != nil {
 		return "", fmt.Errorf("mcp: call tool %s: %w", name, err)
 	}
-	return "", nil
+	text := extractSDKContentText(result.Content)
+	if result.IsError {
+		return "", fmt.Errorf("mcp: tool %s error: %s", name, text)
+	}
+	return text, nil
 }
 
 func (c *baseClient) Close() error {

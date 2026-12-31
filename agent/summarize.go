@@ -5,9 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"strings"
 
-	"github.com/charmbracelet/log"
 	"github.com/flint-way/core/provider"
 	"github.com/flint-way/core/types"
 )
@@ -284,14 +284,14 @@ func (a *Agent) TrimWithSummary(ctx context.Context) error {
 		return nil
 	}
 
-	log.Info("正在生成上下文摘要...", "messages", len(toSummarize),
+	slog.Info("正在生成上下文摘要...", "messages", len(toSummarize),
 		"est_tokens", a.estimateContextTokens(), "trigger", trigger, "target", target)
 
 	// PreCompact 钩子：在 LLM 摘要真正发生前触发（MicroCompact 零成本折叠不触发）；非零退出码视为阻止压缩
 	if a.Hooks != nil {
 		payload := fmt.Sprintf(`{"trigger":"summary","messages":%d,"keep_from":%d}`, len(toSummarize), outIdx)
 		if res, herr := a.Hooks.Run(ctx, HookPreCompact, "compact", payload); herr == nil && res.Blocked {
-			log.Warn("PreCompact Hook 阻止了本次上下文压缩", "reason", res.Reason)
+			slog.Warn("PreCompact Hook 阻止了本次上下文压缩", "reason", res.Reason)
 			a.RecordTrace(TraceEvent{Type: "precompact_blocked", Detail: res.Reason})
 			return nil
 		}
@@ -306,7 +306,7 @@ func (a *Agent) TrimWithSummary(ctx context.Context) error {
 		var err error
 		summary, err = summarizer.Summarize(ctx, toSummarize)
 		if err != nil {
-			log.Warn("摘要生成失败，退化为直接修剪", "err", err)
+			slog.Warn("摘要生成失败，退化为直接修剪", "err", err)
 			a.Messages = append([]Message{a.Messages[0]}, a.Messages[outIdx:]...)
 			a.Metrics.RecordCompaction()
 			return nil
@@ -317,7 +317,7 @@ func (a *Agent) TrimWithSummary(ctx context.Context) error {
 		a.summaryCache[cacheKey] = summary
 	}
 
-	log.Info("摘要生成成功", "summary", summary, "cached", cached)
+	slog.Info("摘要生成成功", "summary", summary, "cached", cached)
 
 	// 构建新消息列表：system + 摘要 system + 保留的最近消息。
 	// 摘要作为冻结前缀第二块参与 Prompt Cache，直到下一次攒批压缩。

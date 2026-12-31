@@ -182,7 +182,7 @@ func TestStdioHelperProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-func TestStdioClientViaEino(t *testing.T) {
+func TestStdioClientViaMCPGo(t *testing.T) {
 	ctx := context.Background()
 	cli, err := NewStdioClient(ctx, StdioConfig{
 		Command:     os.Args[0],

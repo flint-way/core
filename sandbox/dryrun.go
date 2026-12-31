@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/flint-way/core/agent/observability"
-	"github.com/flint-way/core/agent/policy"
+	"github.com/flint-way/core/observability"
+	"github.com/flint-way/core/policy"
 	"github.com/flint-way/core/types"
 )
 

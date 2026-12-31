@@ -1,6 +1,6 @@
 package agent
 
-import "github.com/flint-way/core/agent/model"
+import "github.com/flint-way/core/model"
 
 type CostLimits = model.CostLimits
 type CostEvent = model.CostEvent

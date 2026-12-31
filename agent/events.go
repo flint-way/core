@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"github.com/flint-way/core/agent/events"
+	"github.com/flint-way/core/events"
 	"time"
 )
 

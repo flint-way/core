@@ -61,7 +61,7 @@ Run 状态持久化在本地 SQLite 里。暂停、关进程、重启机器，�
 
 | | 从零自己写 | 只用通用框架 | **flint-way/core** |
 | :--- | :--- | :--- | :--- |
-| 模型协议 / MCP / 工具调用 | 自己踩坑 | ✅ 框架提供 | ✅ 基于 [Eino](https://github.com/cloudwego/eino) |
+| 模型协议 / MCP / 工具调用 | 自己踩坑 | ✅ 框架提供 | ✅ 自研薄适配层；[Eino](https://github.com/cloudwego/eino) 为可选适配层（`-tags eino`） |
 | OpenAI / Anthropic / Gemini 原生协议 | 三套驱动自己维护 | 视框架而定 | ✅ 三家原生，签名回传、Prompt Cache、结构化输出 |
 | 中途插话改向 | 自己设计抢占语义 | 多为取消重开 | ✅ 内核级抢占，写工具不中断 |
 | 风控审批 + 沙箱回滚 | 自己造 | 基本没有 | ✅ L0–L3 + Dry-Run + 原子回滚 |
@@ -71,11 +71,11 @@ Run 状态持久化在本地 SQLite 里。暂停、关进程、重启机器，�
 | 主动唤醒与投递 | 自己造 | 没有 | ✅ proactive 包 |
 | 你的精力花在哪 | 造轮子 | 补产品层 | **做你的产品** |
 
-一句话：**通用层站在 Eino 的肩膀上，特色层是我们自己踩坑踩出来的。** 对外 API 是 core 自有类型，宿主不需要感知框架细节。
+一句话：**通用层自研精简，Eino 作为可选适配层（`-tags eino`），特色层是我们自己踩坑踩出来的。** 对外 API 是 core 自有类型，宿主不需要感知框架细节。
 
 ## 架构
 
-<img src="docs/architecture.zh-CN.svg" alt="flint-way/core 分层架构：宿主层、特色层、Eino 通用层、外部世界" width="100%" />
+<img src="docs/architecture.zh-CN.svg" alt="flint-way/core 分层架构：宿主层、特色层、通用层、外部世界" width="100%" />
 
 分层原则很简单：能用框架的用框架（模型协议、MCP、ReAct 编排），框架没有的自己长（抢占、风控、持久化、记忆、主动性）。core 不起 HTTP 服务、不绑 UI——审批、通知、选项渲染都以回调交给宿主，所以同一内核能复用于 CLI、桌面和 Web。
 
@@ -168,7 +168,7 @@ ag.SetInteractionHandler(agent.InteractionFuncs{
 
 ### 主人模式实时抢占
 
-`SetMasterMode`、`Preempt`、`SubmitInput` 把新输入注入运行中的 Agent，流式生成在安全点取消，写工具执行中不中断。抢占驱动同时映射到 Eino `adk.TurnLoop` 的原生 `WithPreempt`（`agent.NewEinoTurnLoop`），两种驱动语义对齐，审批与抢占可级联到子 Agent。
+`SetMasterMode`、`Preempt`、`SubmitInput` 把新输入注入运行中的 Agent，流式生成在安全点取消，写工具执行中不中断。加 `-tags eino` 时抢占驱动也可映射到 Eino `adk.TurnLoop` 的原生 `WithPreempt`（`agent.NewEinoTurnLoop`），两种驱动语义对齐，审批与抢占可级联到子 Agent。
 
 ### 四级风控与事务沙箱
 
@@ -184,7 +184,7 @@ Run 状态机持久化到 SQLite，进程重启后 `Pause` / `Resume` 精确续�
 
 ### 多 Agent 协同
 
-`multiagent` 提供动态 Actor：`Coordinator` + SQLite CAS `TaskBoard` + 响应式 `Mailbox` + `RoleSpec`，子 Agent 可用 git worktree 隔离。编排也可直接用 Eino `ChatModelAgent` / AgentTool 委派（`agent.NewEinoChatModelAgent`）。
+`multiagent` 提供动态 Actor：`Coordinator` + SQLite CAS `TaskBoard` + 响应式 `Mailbox` + `RoleSpec`，子 Agent 可用 git worktree 隔离。加 `-tags eino` 时编排也可直接用 Eino `ChatModelAgent` / AgentTool 委派（`agent.NewEinoChatModelAgent`）。
 
 ### eval 与 replay
 
@@ -202,11 +202,11 @@ Run 状态机持久化到 SQLite，进程重启后 `Pause` / `Resume` 精确续�
 
 | 包 | 职责 |
 | :--- | :--- |
-| `agent` | 运行时外壳：Run 循环、抢占队列、预算与熔断、DurableRun、中间件链、Eino 桥接 |
-| `agent/events` · `observability` · `policy` · `model` | 事件总线、指标与轨迹、L0–L3 风控审计、多模型故障转移与成本统计 |
+| `agent` | 运行时外壳：Run 循环、抢占队列、预算与熔断、DurableRun、中间件链、可选 Eino 桥接（`-tags eino`） |
+| `events` · `observability` · `policy` · `model` | 事件总线、指标与轨迹、L0–L3 风控审计、多模型故障转移与成本统计 |
 | `provider` | OpenAI / Anthropic / Gemini 自研薄 HTTP 适配层（零厂商 SDK；共享传输层，每家协议封在一个文件里），统一流式事件与错误分类 |
-| `tool` | 工具契约与注册表，及与 Eino `InvokableTool` 的双向适配 |
-| `mcp` | MCP 客户端：stdio + Streamable HTTP，工具发现与调用经 eino-ext |
+| `tool` | 工具契约与注册表，及与 Eino `InvokableTool` 的双向适配（可选，`-tags eino`） |
+| `mcp` | MCP 客户端：stdio + Streamable HTTP，工具发现与调用 |
 | `multiagent` | Actor 协同：Coordinator、TaskBoard、Mailbox、RoleSpec、worktree 隔离 |
 | `context` · `memory` | 稳定前缀编译与压缩、会话与经验库、RAG、SKILL.md / AGENT.md |
 | `store` · `store/sqlite` · `store/mem` | 领域存储接口、纯 Go SQLite 实现、内存实现 |

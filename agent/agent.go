@@ -2,10 +2,10 @@ package agent
 
 import (
 	"fmt"
-	mcpclient "github.com/flint-way/core/mcp"
 	"github.com/flint-way/core/provider"
 	"github.com/flint-way/core/store"
 	"github.com/flint-way/core/tool"
+	"io"
 	"net/http"
 	"os"
 	"sort"
@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
 const (
@@ -31,61 +30,28 @@ const (
 )
 
 type Agent struct {
-	SystemPrompt       string    `json:"systemPrompt"`
-	Model              string    `json:"model"`
-	BaseUrl            string    `json:"baseUrl"`
-	ApiKey             string    `json:"apiKey"`
-	Messages           []Message `json:"messages"`
-	Client             *http.Client
-	registry           *tool.Registry
-	MaxStep            int64         `json:"max_step"` // <=0 表示不限步数（受 Doom Loop 熔断、MaxRunDuration 与 TokenBudget 兜底）
-	SubAgentMaxStep    int64         `json:"sub_agent_max_step,omitempty"`
-	SubAgentMaxDepth   int           `json:"sub_agent_max_depth,omitempty"`  // 子智能体嵌套深度上限；0 = 不限
-	SubAgentConcurrent int           `json:"sub_agent_concurrent,omitempty"` // 同时运行的子智能体数上限；0 = 不限
-	subAgentSem        chan struct{} // 并发槽位信号量，EnableMultiAgent 时按 SubAgentConcurrent 初始化
-	AdaptiveSteps      bool          `json:"adaptive_steps,omitempty"`
-	StepExtendSize     int           `json:"step_extend_size,omitempty"`
-	// MaxHistory 历史条数硬上限（0 = 不限条数，由 Token 水位线治理攒批压缩）。
-	MaxHistory int `json:"max_history"`
-	// MaxContextTokens 显式攒批压缩触发水位（Token）；0 = 按模型窗口动态计算
-	// （默认触发 70% / 目标 30%）。显式设置优先于动态窗口。
-	MaxContextTokens int `json:"max_context_tokens"`
-	// ModelContextWindow 显式模型上下文窗口（Token）；0 = 内置模型族表匹配，
-	// 未知模型回退保守假设。仅在 MaxContextTokens 未显式设置时参与水位计算。
-	ModelContextWindow int `json:"model_context_window,omitempty"`
-	// CompactTriggerRatio / CompactTargetRatio 攒批压缩触发/目标水位比例
-	// （占窗口；0 = 默认 0.70 / 0.30）。
-	CompactTriggerRatio float64      `json:"compact_trigger_ratio,omitempty"`
-	CompactTargetRatio  float64      `json:"compact_target_ratio,omitempty"`
-	Profile             string       `json:"profile"`
-	WorkDir             string       `json:"work_dir,omitempty"`
-	AuditLogPath        string       `json:"-"`
-	EnableFileMentions  bool         `json:"enable_file_mentions"`
-	MemoryStore         *MemoryStore `json:"-"`
-	CurrentSession      *Session     `json:"-"`
-	EnableMemory        bool         `json:"enable_memory"`
-	ragMu               sync.RWMutex
-	RAGStore            *RAGStore `json:"-"`
-	EnableRAG           bool      `json:"enable_rag"`
-	AutoInjectRAG       bool      `json:"auto_inject_rag"`
-	RAGDir              string    `json:"rag_dir"`
-	Metrics             *Metrics  `json:"-"`
+	// AgentConfig 只读配置面（见 config.go）：匿名嵌入保持
+	// ag.Model/ag.WorkDir 等提升访问与 JSON 扁平键不变。
+	AgentConfig
+	// PermissionGate 权限/审批状态面（见 permission_gate.go）：
+	// 匿名嵌入保持 ag.PermissionMode 与审批方法提升不变。
+	PermissionGate
+	Messages       []Message `json:"messages"`
+	Client         *http.Client
+	registry       *tool.Registry
+	subAgentSem    chan struct{} // 并发槽位信号量，EnableMultiAgent 时按 SubAgentConcurrent 初始化
+	MemoryStore    *MemoryStore  `json:"-"`
+	CurrentSession *Session      `json:"-"`
+	ragMu          sync.RWMutex
+	RAGStore       *RAGStore `json:"-"`
+	Metrics        *Metrics  `json:"-"`
 	// Cost 美元成本跟踪器（nil = 不计费）。由 bootstrap 装配；每轮 LLM 请求后 Record，触线发 EventCost。
 	Cost *CostTracker `json:"-"`
 
-	// TokenBudget 单会话 token 预算（0 = 不限）。超限时 runLoopCore 直接中止并提示。
-	TokenBudget int64 `json:"token_budget"`
 	// tokensUsed 当前会话已消耗 token 数（NewSession/SwitchSession 时清零）。
 	tokensUsed int64
 	// runCostStart 本次 Run 起点的会话成本（用于 per_run 闸门）。
 	runCostStart float64
-
-	// ToolTimeout 单工具默认超时（<=0 时回退默认 60s；SubAgentTool 使用自身 180s 超时）。
-	ToolTimeout time.Duration `json:"-"`
-	// MaxRunDuration 单次 Run 的最大总时长预算（<=0 表示不限，默认 10m；超限触发软着陆总结）。
-	MaxRunDuration time.Duration `json:"-"`
-	// ToolMaxRetries 只读工具（L0_SAFE）瞬态失败最大重试次数。
-	ToolMaxRetries int `json:"tool_max_retries,omitempty"`
 
 	// Skills 渐进式技能注册表（由 EnableSkills 初始化）。
 	Skills *SkillRegistry `json:"-"`
@@ -94,9 +60,8 @@ type Agent struct {
 	Router *ModelRouter `json:"-"`
 
 	// ExperienceStore 跨会话经验与避坑记忆存储（由 EnableExperiences 初始化）。
-	ExperienceStore  *ExperienceStore `json:"-"`
-	EnableExperience bool             `json:"enable_experience"`
-	lessonCounts     *autoLessonCounter
+	ExperienceStore *ExperienceStore `json:"-"`
+	lessonCounts    *autoLessonCounter
 
 	// Checkpoints 会话内时间旅行检查点管理器（支持保存、回退、分叉与 Diff）。
 	Checkpoints *CheckpointManager `json:"-"`
@@ -123,13 +88,6 @@ type Agent struct {
 
 	// ToolDiscovery 动态工具发现控制器（超出阈值时仅挂载核心工具，通过 search_tools 按需解锁）。
 	ToolDiscovery *ToolDiscovery `json:"-"`
-
-	// ScratchDir 大工具输出落盘目录（为空时回退 ~/.flintway/scratch）。
-	ScratchDir string `json:"-"`
-	// EnablePromptCache 是否附加 Prompt Cache 断点（稳定前缀 + 历史滚动断点）。
-	EnablePromptCache bool `json:"enable_prompt_cache,omitempty"`
-	// PromptCacheTTL Prompt Cache 断点 TTL（"" = 默认 "1h"；"5m" = 厂商默认短 TTL）。
-	PromptCacheTTL string `json:"prompt_cache_ttl,omitempty"`
 
 	// summaryCache 摘要哈希缓存：同一历史段重复压缩时复用已生成摘要，
 	// 避免重复 LLM 调用且保证压缩后前缀文本稳定。
@@ -164,21 +122,17 @@ type Agent struct {
 	interactionMu sync.RWMutex
 	interaction   InteractionHandler
 
-	// mcpMu / mcpClients 记录已启动的 MCP 客户端，供 Agent.Close() 优雅回收子进程。
+	// mcpMu / mcpClosers 记录已启动的 MCP 客户端（stdio 与远程统一为
+	// io.Closer），供 Agent.Close() 优雅回收。用接口而非具体类型，
+	// 使 agent 包本身不 import core/mcp / mcp-go（wasm 隔离，见 mcp.go）。
 	mcpMu      sync.Mutex
-	mcpClients []*MCPClient
-	remoteMCP  []mcpclient.Client
-
-	// TraceDir 运行态 JSONL 轨迹目录（默认 ~/.flintway/traces）。
-	TraceDir string `json:"-"`
-	// DisableTrace 关闭磁盘轨迹记录。
-	DisableTrace bool `json:"-"`
+	mcpClosers []io.Closer
 
 	// UndoLastFileChange 撤销最近一次磁盘文件改动（由 bootstrap 绑定到 FileSandbox.History）。
-	UndoLastFileChange func() (string, error)
+	UndoLastFileChange func() (string, error) `json:"-"`
 
 	// ChangeWorkDir 动态切换工作区目录（由 bootstrap 绑定）。
-	ChangeWorkDir func(dir string) (string, error)
+	ChangeWorkDir func(dir string) (string, error) `json:"-"`
 
 	// 任务步骤清单
 	stepsMu      sync.RWMutex
@@ -186,19 +140,6 @@ type Agent struct {
 	// 任务待办清单（todo_write 工具维护；每轮推理前以 system 提醒注入上下文）
 	todoMu      sync.RWMutex
 	currentTodo []TodoItem
-
-	// 高风险工具集合（需要人工确认）；nil 表示用默认集合。
-	// riskyMu 保护 riskyTools 的并发读写：SetRiskyTools（设置页）
-	// 与工具执行/风控判定（loop 并发）可同时发生，无锁读写 map
-	// 会触发 concurrent map read/write fatal。外部一律经快照访问。
-	riskyMu    sync.RWMutex
-	riskyTools map[string]bool
-
-	// 权限与会话级白名单
-	permMu         sync.RWMutex
-	confirmMu      sync.Mutex
-	PermissionMode string
-	sessionAllowed map[string]bool
 
 	// 中途插队引导队列（使用独立锁，避免阻塞在 runMu 上）
 	queueMu       sync.Mutex
@@ -231,7 +172,6 @@ type Agent struct {
 	pausedRuns     map[string]bool
 
 	// 可选模型与自定义端点列表
-	AvailableModels     []string
 	defaultBaseURL      string
 	defaultAPIKey       string
 	usingCustomEndpoint bool
@@ -373,95 +313,6 @@ func parseEnvFloat(key string) float64 {
 	return v
 }
 
-// SetPermissionMode 切换权限模式（readonly / ask / fast / auto）。
-func (a *Agent) SetPermissionMode(mode string) error {
-	switch mode {
-	case PermissionReadOnly, PermissionAsk, PermissionFast, PermissionAuto:
-	default:
-		return fmt.Errorf("无效权限模式: %s", mode)
-	}
-	a.permMu.Lock()
-	a.PermissionMode = mode
-	a.permMu.Unlock()
-	return nil
-}
-
-// GetPermissionMode 返回当前权限模式。
-func (a *Agent) GetPermissionMode() string {
-	a.permMu.RLock()
-	defer a.permMu.RUnlock()
-	if a.PermissionMode == "" {
-		return PermissionAsk
-	}
-	return a.PermissionMode
-}
-
-// AllowToolForSession 将指定工具加入当前会话的免确认白名单。
-func (a *Agent) AllowToolForSession(name string) {
-	if name == "" {
-		return
-	}
-	a.permMu.Lock()
-	if a.sessionAllowed == nil {
-		a.sessionAllowed = make(map[string]bool)
-	}
-	a.sessionAllowed[name] = true
-	a.permMu.Unlock()
-}
-
-// GrantFastL1ForSession 在当前会话一键放行全部 L1_ELEVATED 非高危操作（L2 极高危仍逐次审批）。
-func (a *Agent) GrantFastL1ForSession() {
-	a.AllowToolForSession(ScopeFastL1)
-}
-
-// IsFastL1Granted 返回当前会话是否已解锁“全部非高危(L1)放行”。
-func (a *Agent) IsFastL1Granted() bool {
-	return a.isSessionAllowed(ScopeFastL1)
-}
-
-func (a *Agent) isSessionAllowed(name string) bool {
-	a.permMu.RLock()
-	defer a.permMu.RUnlock()
-	return a.sessionAllowed[name]
-}
-
-// ClearSessionAllowed 清空本会话已放行的工具白名单。
-func (a *Agent) ClearSessionAllowed() {
-	a.permMu.Lock()
-	a.sessionAllowed = make(map[string]bool)
-	a.permMu.Unlock()
-}
-
-// GetSessionAllowed 返回当前会话已放行的工具名列表。
-func (a *Agent) GetSessionAllowed() []string {
-	a.permMu.RLock()
-	defer a.permMu.RUnlock()
-	out := make([]string, 0, len(a.sessionAllowed))
-	for k, v := range a.sessionAllowed {
-		if v {
-			out = append(out, k)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-// GetRiskyTools 返回当前受控的高风险工具列表。
-func (a *Agent) GetRiskyTools() []string {
-	src := a.riskyToolsSnapshot()
-	if src == nil {
-		src = defaultRiskyTools
-	}
-	out := make([]string, 0, len(src))
-	for k, v := range src {
-		if v {
-			out = append(out, k)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
 // RollbackToUserTurn 回退到第 turnIndex（0-based）条用户消息之前，并返回该用户消息原文以便重新编辑。
 
 func (a *Agent) EstimateContextTokens() int {
@@ -499,11 +350,6 @@ func (a *Agent) EvaluateToolRisk(call ToolCall) PolicyDecision {
 		}
 	}
 	return EvaluateToolPolicyWithMeta(a.WorkDir, call, metaPtr, a.riskyToolsSnapshot())
-}
-
-// AllowScopeForSession 将特定作用域（如 "run_command:go" 或 "write_file:workspace"）加入本会话免审批白名单。
-func (a *Agent) AllowScopeForSession(scopeKey string) {
-	a.AllowToolForSession(scopeKey)
 }
 
 // ClearSteps 清空当前任务步骤清单。

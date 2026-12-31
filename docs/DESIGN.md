@@ -57,10 +57,10 @@ flowchart LR
 
     subgraph D["领域引擎层"]
         direction TB
-        EV["agent/events (EventBus)"]
-        PO["agent/policy (L0-L3 风控与审计)"]
-        OB["agent/observability (Metrics / Trace / OTLP)"]
-        MD["agent/model (跨厂商路由与 CostTracker)"]
+        EV["events (EventBus)"]
+        PO["policy (L0-L3 风控与审计)"]
+        OB["observability (Metrics / Trace / OTLP)"]
+        MD["model (跨厂商路由与 CostTracker)"]
         CTX["context (上下文编译器与三级压缩)"]
         MM["memory (Session / RAG / Experience / Skills)"]
         SB["sandbox (Dry-Run / Verify / Checkpoint)"]
@@ -232,7 +232,7 @@ type StreamEvent struct {
 
 #### 3.2.2 跨厂商故障转移与 `core/mcp` 远程协议升级
 
-- **`agent/model.ModelRouter` 升级**：支持跨厂商健康度追踪与故障转移（例如 Anthropic 主模型触发 `429`/`529` 冷却时自动降级到 OpenAI 或 Gemini 同能力模型，并在协议层自动完成消息与思考块降级适配）。
+- **`model.ModelRouter` 升级**：支持跨厂商健康度追踪与故障转移（例如 Anthropic 主模型触发 `429`/`529` 冷却时自动降级到 OpenAI 或 Gemini 同能力模型，并在协议层自动完成消息与思考块降级适配）。
 - **`core/mcp` 升级**：在现有 `stdio` 子进程传输基础上，对齐最新 MCP 规范新增 **`Streamable HTTP (SSE)`** 远程传输驱动，支持 Bearer Token / OAuth 鉴权头注入、会话 ID（`Mcp-Session-Id`）维护、断线重连与运行时 `notifications/tools/list_changed` 工具列表热刷新。
 
 ---

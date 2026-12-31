@@ -6,6 +6,12 @@
 //  3. 超时：初始化 30s；单次工具调用可通过 MCP_CLIENT_TIMEOUT 环境变量覆盖。
 //  4. 防递归：MCP 工具只是普通 tool.Tool，不会被当成 SubAgentTool。
 //  5. 启动失败只记警告，不阻断 Agent。
+//
+// 平台隔离：本文件只放平台中立的类型/包装/配置/关闭逻辑，不 import
+// mcp-go 与 core/mcp，使 js/wasm 构建不引入 MCP SDK。真正的客户端实现
+// 在 mcp_native.go（!js）；wasm 下 EnableMCP 为返回错误的桩
+// （mcp_wasm.go），EnableRemoteMCP 仅原生平台提供（其参数类型
+// core/mcp.HTTPConfig 本身依赖 mcp-go）。
 package agent
 
 import (
@@ -13,17 +19,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/charmbracelet/log"
-	"github.com/mark3labs/mcp-go/client"
-	"github.com/mark3labs/mcp-go/mcp"
-
-	mcpclient "github.com/flint-way/core/mcp"
 	"github.com/flint-way/core/tool"
 )
 
@@ -40,125 +41,17 @@ type MCPCaller interface {
 	Call(ctx context.Context, name string, arguments map[string]interface{}) (string, error)
 }
 
-// ---------- MCP client ----------
-
+// MCPTool 描述 MCP 服务端暴露的单个工具。
 type MCPTool struct {
 	Name        string                 `json:"name"`
 	Description string                 `json:"description"`
 	InputSchema map[string]interface{} `json:"inputSchema"`
 }
 
+// ServerInfo 描述 MCP 服务端元信息。
 type ServerInfo struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
-}
-
-type MCPClient struct {
-	conn       *client.Client
-	serverInfo *ServerInfo
-	tools      []MCPTool
-
-	closeOnce sync.Once
-}
-
-var _ MCPCaller = (*MCPClient)(nil)
-
-func newMCPClient(ctx context.Context, command string, args []string) (*MCPClient, error) {
-	conn, err := client.NewStdioMCPClient(command, nil, args...)
-	if err != nil {
-		return nil, fmt.Errorf("start mcp client: %w", err)
-	}
-
-	c := &MCPClient{conn: conn}
-
-	// 1. initialize（SDK 内部会自动发 notifications/initialized）
-	initResult, err := conn.Initialize(ctx, mcp.InitializeRequest{
-		Params: mcp.InitializeParams{
-			ProtocolVersion: mcpProtocolVersion,
-			Capabilities:    mcp.ClientCapabilities{},
-			ClientInfo: mcp.Implementation{
-				Name:    mcpClientName,
-				Version: mcpClientVersion,
-			},
-		},
-	})
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("initialize: %w", err)
-	}
-	c.serverInfo = &ServerInfo{
-		Name:    initResult.ServerInfo.Name,
-		Version: initResult.ServerInfo.Version,
-	}
-	log.Info("MCP 服务初始化", "server", initResult.ServerInfo.Name, "version", initResult.ServerInfo.Version)
-
-	// 2. tools/list
-	listResult, err := conn.ListTools(ctx, mcp.ListToolsRequest{})
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("tools/list: %w", err)
-	}
-	for _, t := range listResult.Tools {
-		params := map[string]interface{}{}
-		if schema, err := t.InputSchemaJSON(); err == nil && len(schema) > 0 {
-			_ = json.Unmarshal(schema, &params)
-		}
-		c.tools = append(c.tools, MCPTool{
-			Name:        t.Name,
-			Description: t.Description,
-			InputSchema: params,
-		})
-	}
-	log.Info("MCP 工具列表", "count", len(listResult.Tools))
-	return c, nil
-}
-
-// Tools 返回服务端暴露的工具
-func (c *MCPClient) Tools() []MCPTool {
-	return c.tools
-}
-
-// Call 调用服务端工具
-func (c *MCPClient) Call(ctx context.Context, name string, arguments map[string]interface{}) (string, error) {
-	if strings.TrimSpace(name) == "" {
-		return "", fmt.Errorf("tool name 不能为空")
-	}
-	result, err := c.conn.CallTool(ctx, mcp.CallToolRequest{
-		Params: mcp.CallToolParams{
-			Name:      name,
-			Arguments: arguments,
-		},
-	})
-	if err != nil {
-		return "", fmt.Errorf("call tool %s: %w", name, err)
-	}
-	if result.IsError {
-		text := contentText(result.Content)
-		return "", fmt.Errorf("mcp tool %s error: %s", name, text)
-	}
-	return contentText(result.Content), nil
-}
-
-// Close 关闭 MCP 连接
-func (c *MCPClient) Close() error {
-	var err error
-	c.closeOnce.Do(func() {
-		if c.conn != nil {
-			err = c.conn.Close()
-		}
-	})
-	return err
-}
-
-// contentText 把 MCP 返回的 content 数组拼成可读文本
-func contentText(contents []mcp.Content) string {
-	var parts []string
-	for _, c := range contents {
-		if tc, ok := c.(mcp.TextContent); ok {
-			parts = append(parts, tc.Text)
-		}
-	}
-	return strings.Join(parts, "\n")
 }
 
 // ---------- Agent integration ----------
@@ -209,39 +102,6 @@ func (w *MCPToolWrapper) Execute(ctx context.Context, argument string) (string, 
 	return w.client.Call(ctx, w.name, args)
 }
 
-// EnableMCP 启动一个 MCP 服务进程，把它暴露的所有工具注册进主 Agent。
-// command 为 MCP 服务的可执行路径（如 npx @modelcontextprotocol/server-filesystem /tmp）。
-// 若启动失败，只记警告不阻断 Agent。
-func (a *Agent) EnableMCP(command string, args ...string) error {
-	if a.registry == nil {
-		return fmt.Errorf("Agent 注册中心未初始化")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), mcpInitTimeout)
-	defer cancel()
-	mcpClient, err := newMCPClient(ctx, command, args)
-	if err != nil {
-		return fmt.Errorf("启动 MCP 客户端: %w", err)
-	}
-	a.mcpMu.Lock()
-	a.mcpClients = append(a.mcpClients, mcpClient)
-	a.mcpMu.Unlock()
-	for _, t := range mcpClient.Tools() {
-		w := &MCPToolWrapper{
-			client: mcpClient,
-			name:   t.Name,
-			desc:   t.Description,
-			schema: t.InputSchema,
-		}
-		if err := a.Register(w); err != nil {
-			log.Warn("MCP 工具注册跳过", "tool", t.Name, "err", err)
-			continue
-		}
-		log.Info("MCP 工具已注册", "tool", t.Name)
-	}
-	log.Info("MCP 接入完成", "server", mcpClient.serverInfo.Name, "tools", len(mcpClient.Tools()))
-	return nil
-}
-
 // MCPServerConfig 描述 mcp.json 中的单个 MCP Server 条目。
 type MCPServerConfig struct {
 	Name     string   `json:"name"`
@@ -270,7 +130,7 @@ func LoadMCPConfigs(workDir string) []MCPServerConfig {
 			Servers []MCPServerConfig `json:"servers"`
 		}
 		if err := json.Unmarshal(data, &cfg); err != nil {
-			log.Warn("解析 mcp.json 失败，已跳过", "path", p, "err", err)
+			slog.Warn("解析 mcp.json 失败，已跳过", "path", p, "err", err)
 			continue
 		}
 		for _, srv := range cfg.Servers {
@@ -304,7 +164,7 @@ func (a *Agent) EnableMCPServers(configs []MCPServerConfig) int {
 			continue
 		}
 		if err := a.EnableMCP(cfg.Command, cfg.Args...); err != nil {
-			log.Warn("MCP Server 接入失败，已跳过", "name", cfg.Name, "command", cfg.Command, "err", err)
+			slog.Warn("MCP Server 接入失败，已跳过", "name", cfg.Name, "command", cfg.Command, "err", err)
 			continue
 		}
 		connected++
@@ -324,10 +184,8 @@ func (a *Agent) Close() error {
 		b.Close()
 	}
 	a.mcpMu.Lock()
-	clients := a.mcpClients
-	a.mcpClients = nil
-	remotes := a.remoteMCP
-	a.remoteMCP = nil
+	closers := a.mcpClosers
+	a.mcpClosers = nil
 	a.mcpMu.Unlock()
 
 	a.otlpMu.Lock()
@@ -341,16 +199,9 @@ func (a *Agent) Close() error {
 			errs = append(errs, err)
 		}
 	}
-	for _, c := range clients {
+	for _, c := range closers {
 		if c != nil {
 			if err := c.Close(); err != nil {
-				errs = append(errs, err)
-			}
-		}
-	}
-	for _, rc := range remotes {
-		if rc != nil {
-			if err := rc.Close(); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -359,28 +210,4 @@ func (a *Agent) Close() error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
-}
-
-// EnableRemoteMCP 连接远程 Streamable HTTP (SSE) MCP 服务并注册其全部工具。
-func (a *Agent) EnableRemoteMCP(ctx context.Context, cfg mcpclient.HTTPConfig) (int, error) {
-	if a.registry == nil {
-		return 0, fmt.Errorf("Agent 注册中心未初始化")
-	}
-	cli, err := mcpclient.NewHTTPClient(ctx, cfg)
-	if err != nil {
-		return 0, err
-	}
-	a.mcpMu.Lock()
-	a.remoteMCP = append(a.remoteMCP, cli)
-	a.mcpMu.Unlock()
-
-	registered := 0
-	for _, spec := range cli.Tools() {
-		if err := a.Register(mcpclient.NewToolWrapper(cli, spec)); err != nil {
-			log.Warn("远程 MCP 工具注册跳过", "tool", spec.Name, "err", err)
-			continue
-		}
-		registered++
-	}
-	return registered, nil
 }

@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/charmbracelet/log"
 	"github.com/flint-way/core/platform"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -721,14 +721,14 @@ func secureModelStoreFile(path string) {
 	}
 	if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0o077 != 0 {
 		if err := os.Chmod(path, 0o600); err != nil {
-			log.Warn("收紧模型配置文件权限失败", "path", path, "err", err)
+			slog.Warn("收紧模型配置文件权限失败", "path", path, "err", err)
 		}
 	}
 	dir := filepath.Dir(path)
 	if base := filepath.Base(dir); base == ".flintway" || base == "flintway" {
 		if info, err := os.Stat(dir); err == nil && info.Mode().Perm()&0o077 != 0 {
 			if err := os.Chmod(dir, 0o700); err != nil {
-				log.Warn("收紧模型配置目录权限失败", "path", dir, "err", err)
+				slog.Warn("收紧模型配置目录权限失败", "path", dir, "err", err)
 			}
 		}
 	}

@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"github.com/flint-way/core/agent/policy"
+	"github.com/flint-way/core/policy"
 	"os"
 	"sort"
 	"strings"

@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
-	"github.com/charmbracelet/log"
+	"log/slog"
 	"os"
 	"strings"
 )
@@ -214,7 +214,7 @@ func (a *Agent) EnableRAGSupport(ctx context.Context, dir string) error {
 		}
 	}
 
-	log.Info("RAG 知识库已启用", "dir", dir, "chunks", n)
+	slog.Info("RAG 知识库已启用", "dir", dir, "chunks", n)
 	return nil
 }
 

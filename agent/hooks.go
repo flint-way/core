@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,8 +12,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	"github.com/charmbracelet/log"
 )
 
 // HookEvent 定义声明式生命周期钩子触发点。
@@ -73,12 +72,12 @@ func LoadHooksConfig(workDir string) *HooksConfig {
 		}
 		var cfg HooksConfig
 		if err := json.Unmarshal(data, &cfg); err != nil {
-			log.Warn("解析 hooks.json 失败，已跳过", "path", p, "err", err)
+			slog.Warn("解析 hooks.json 失败，已跳过", "path", p, "err", err)
 			continue
 		}
 		for k := range cfg.Hooks {
 			if !validHookEvent(k) {
-				log.Warn("hooks.json 含未知事件名，已忽略", "path", p, "event", k, "valid", strings.Join(allHookEvents(), ","))
+				slog.Warn("hooks.json 含未知事件名，已忽略", "path", p, "event", k, "valid", strings.Join(allHookEvents(), ","))
 				delete(cfg.Hooks, k)
 			}
 		}
@@ -182,7 +181,7 @@ func (e *HookEngine) Run(ctx context.Context, event HookEvent, targetName, paylo
 					Output:  strings.Join(outputs, "\n"),
 				}, nil
 			}
-			log.Warn("生命周期 Hook 执行返回非零状态", "event", event, "tool", targetName, "err", err, "stderr", errStr)
+			slog.Warn("生命周期 Hook 执行返回非零状态", "event", event, "tool", targetName, "err", err, "stderr", errStr)
 		}
 	}
 

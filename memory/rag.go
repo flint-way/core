@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -20,8 +21,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/charmbracelet/log"
 )
 
 // DocumentChunk 文档切分后的最小单元
@@ -234,7 +233,7 @@ func (r *RAGStore) LoadDirectory(ctx context.Context, dir string) (int, error) {
 	for _, f := range files {
 		text, err := os.ReadFile(f)
 		if err != nil {
-			log.Warn("读取知识文档失败，已跳过", "file", f, "err", err)
+			slog.Warn("读取知识文档失败，已跳过", "file", f, "err", err)
 			continue
 		}
 		chunks := ChunkText(string(text), f)
@@ -250,13 +249,13 @@ func (r *RAGStore) LoadDirectory(ctx context.Context, dir string) (int, error) {
 		}
 		vecs, err := embedder.Embed(ctx, texts)
 		if err != nil {
-			log.Warn("embedding 向量化失败，退化为 TF-IDF 检索", "err", err)
+			slog.Warn("embedding 向量化失败，退化为 TF-IDF 检索", "err", err)
 			tmp.buildTFIDF()
 		} else {
 			for i, v := range vecs {
 				tmp.Chunks[i].Embedding = v
 			}
-			log.Info("知识库向量化完成", "chunks", len(tmp.Chunks))
+			slog.Info("知识库向量化完成", "chunks", len(tmp.Chunks))
 		}
 	} else {
 		tmp.buildTFIDF()
@@ -304,7 +303,7 @@ func (r *RAGStore) AddDocument(ctx context.Context, source, content string) (int
 				chunks[i].Embedding = v
 			}
 		} else if err != nil {
-			log.Warn("增量文档向量化失败，保留文本以便 TF-IDF 检索", "source", source, "err", err)
+			slog.Warn("增量文档向量化失败，保留文本以便 TF-IDF 检索", "source", source, "err", err)
 		}
 	}
 
@@ -467,7 +466,7 @@ func (r *RAGStore) buildTFIDF() {
 			r.tfidfIndex[term][i] = (float64(cnt) / total) * r.idf[term]
 		}
 	}
-	log.Info("TF-IDF 索引构建完成", "chunks", len(r.Chunks), "vocab", len(r.idf))
+	slog.Info("TF-IDF 索引构建完成", "chunks", len(r.Chunks), "vocab", len(r.idf))
 }
 
 func cosine(a, b []float32) float64 {
@@ -537,7 +536,7 @@ func (r *RAGStore) Search(ctx context.Context, query string, topK int) ([]Docume
 			}
 			return out, scores, nil
 		}
-		log.Warn("查询向量化失败，退化为 TF-IDF 检索", "err", err)
+		slog.Warn("查询向量化失败，退化为 TF-IDF 检索", "err", err)
 	}
 
 	// TF-IDF 退化路径（懒构建时升级写锁）

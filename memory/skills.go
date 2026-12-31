@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/flint-way/core/agent/observability"
+	"github.com/flint-way/core/observability"
 	"github.com/flint-way/core/platform"
 	"github.com/flint-way/core/tool"
 	"io/fs"

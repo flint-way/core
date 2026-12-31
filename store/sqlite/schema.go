@@ -1,5 +1,7 @@
 package sqlite
 
+// schemaDDL 只含 core 运行态表（见 store.RuntimeTables）；
+// 业务表在 app assistant.db，可选表懒建（见文件尾）。
 const schemaDDL = `
 CREATE TABLE IF NOT EXISTS sessions (
 	id TEXT PRIMARY KEY,
@@ -97,21 +99,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS experiences_fts USING fts5(
 	tags_text
 );
 
-CREATE TABLE IF NOT EXISTS task_board (
-	id TEXT PRIMARY KEY,
-	root_run_id TEXT NOT NULL,
-	title TEXT NOT NULL,
-	description TEXT NOT NULL DEFAULT '',
-	status TEXT NOT NULL,
-	owner_agent_id TEXT NOT NULL DEFAULT '',
-	deps_json TEXT NOT NULL DEFAULT '[]',
-	artifact TEXT NOT NULL DEFAULT '',
-	version INTEGER NOT NULL DEFAULT 1,
-	created_at TEXT NOT NULL,
-	updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_task_board_root ON task_board(root_run_id, created_at ASC);
-
 CREATE TABLE IF NOT EXISTS agent_messages (
 	id TEXT PRIMARY KEY,
 	root_run_id TEXT NOT NULL,
@@ -123,30 +110,6 @@ CREATE TABLE IF NOT EXISTS agent_messages (
 	created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_agent_messages_to ON agent_messages(to_agent, acked_at, created_at ASC);
-
-CREATE TABLE IF NOT EXISTS eval_runs (
-	id TEXT PRIMARY KEY,
-	suite_id TEXT NOT NULL,
-	pass_rate REAL NOT NULL DEFAULT 0,
-	total_tokens INTEGER NOT NULL DEFAULT 0,
-	total_cost_usd REAL NOT NULL DEFAULT 0,
-	created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_eval_runs_suite ON eval_runs(suite_id, created_at DESC);
-
-CREATE TABLE IF NOT EXISTS eval_results (
-	id TEXT PRIMARY KEY,
-	eval_run_id TEXT NOT NULL,
-	case_id TEXT NOT NULL,
-	passed INTEGER NOT NULL DEFAULT 0,
-	summary TEXT NOT NULL DEFAULT '',
-	details_json TEXT NOT NULL DEFAULT '',
-	tokens INTEGER NOT NULL DEFAULT 0,
-	cost_usd REAL NOT NULL DEFAULT 0,
-	replay_id TEXT NOT NULL DEFAULT '',
-	created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_eval_results_run ON eval_results(eval_run_id);
 
 CREATE TABLE IF NOT EXISTS audit_logs (
 	id TEXT PRIMARY KEY,
@@ -198,4 +161,50 @@ CREATE TABLE IF NOT EXISTS turn_view_snapshots (
 	updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_turn_snapshots_session ON turn_view_snapshots(session_id, started_at ASC, turn_id ASC);
+`
+
+// 懒建表（P3）：eval/task_board 是可选运行态，app 日常运行
+// 用不到，默认 schema 不再建空表；首次写入时由 stores.go 的
+// ensureLazyTable 建表，存量非空表原样兼容、空表打开时清理。
+const taskBoardDDL = `
+CREATE TABLE IF NOT EXISTS task_board (
+	id TEXT PRIMARY KEY,
+	root_run_id TEXT NOT NULL,
+	title TEXT NOT NULL,
+	description TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL,
+	owner_agent_id TEXT NOT NULL DEFAULT '',
+	deps_json TEXT NOT NULL DEFAULT '[]',
+	artifact TEXT NOT NULL DEFAULT '',
+	version INTEGER NOT NULL DEFAULT 1,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_board_root ON task_board(root_run_id, created_at ASC);
+`
+
+const evalDDL = `
+CREATE TABLE IF NOT EXISTS eval_runs (
+	id TEXT PRIMARY KEY,
+	suite_id TEXT NOT NULL,
+	pass_rate REAL NOT NULL DEFAULT 0,
+	total_tokens INTEGER NOT NULL DEFAULT 0,
+	total_cost_usd REAL NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_eval_runs_suite ON eval_runs(suite_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS eval_results (
+	id TEXT PRIMARY KEY,
+	eval_run_id TEXT NOT NULL,
+	case_id TEXT NOT NULL,
+	passed INTEGER NOT NULL DEFAULT 0,
+	summary TEXT NOT NULL DEFAULT '',
+	details_json TEXT NOT NULL DEFAULT '',
+	tokens INTEGER NOT NULL DEFAULT 0,
+	cost_usd REAL NOT NULL DEFAULT 0,
+	replay_id TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_eval_results_run ON eval_results(eval_run_id);
 `

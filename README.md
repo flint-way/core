@@ -61,7 +61,7 @@ Plus **Actor multi-agent coordination** (TaskBoard + Mailbox, git-worktree isola
 
 | | Build it all yourself | Generic framework only | **flint-way/core** |
 | :--- | :--- | :--- | :--- |
-| Model protocols / MCP / tool calling | Your bugs to find | ✅ Provided | ✅ Built on [Eino](https://github.com/cloudwego/eino) |
+| Model protocols / MCP / tool calling | Your bugs to find | ✅ Provided | ✅ Self-built thin adapters; optional [Eino](https://github.com/cloudwego/eino) bridge (`-tags eino`) |
 | Native OpenAI / Anthropic / Gemini | Three drivers to maintain | Depends | ✅ All three native: signature round-trip, prompt cache, structured output |
 | Interrupt & redirect mid-task | Design preemption yourself | Mostly cancel-and-restart | ✅ Kernel-level, writes never interrupted |
 | Risk approval + sandbox rollback | Build it | Rarely there | ✅ L0–L3 + dry-run + atomic rollback |
@@ -71,11 +71,11 @@ Plus **Actor multi-agent coordination** (TaskBoard + Mailbox, git-worktree isola
 | Proactive wake-up & delivery | Build it | Not a thing | ✅ `proactive` package |
 | Where your time goes | Reinventing wheels | Building the product layer | **Building your product** |
 
-In one line: **the generic layer stands on Eino's shoulders; the distinctive layer is what we learned the hard way.** The public API uses core's own types — hosts never see framework internals.
+In one line: **the generic layer is self-built and lean, with Eino available as an optional adapter layer (`-tags eino`); the distinctive layer is what we learned the hard way.** The public API uses core's own types — hosts never see framework internals.
 
 ## Architecture
 
-<img src="docs/architecture.svg" alt="flint-way/core layered architecture: host layer, distinctive layer, Eino generic layer, outside world" width="100%" />
+<img src="docs/architecture.svg" alt="flint-way/core layered architecture: host layer, distinctive layer, generic layer, outside world" width="100%" />
 
 The layering rule is simple: use the framework where it exists (model protocols, MCP, ReAct orchestration), grow your own where it doesn't (preemption, risk control, durability, memory, proactivity). core runs no HTTP server and binds no UI — approvals, notifications, and option rendering are callbacks to the host, so one kernel serves CLI, desktop, and web.
 
@@ -168,7 +168,7 @@ ag.SetInteractionHandler(agent.InteractionFuncs{
 
 ### Master-mode preemption
 
-`SetMasterMode`, `Preempt`, and `SubmitInput` inject new input into a running agent; streaming cancels at safe points and write tools are never interrupted mid-flight. The same semantics map onto Eino `adk.TurnLoop`'s native `WithPreempt` (`agent.NewEinoTurnLoop`), and approvals/preemption cascade to sub-agents.
+`SetMasterMode`, `Preempt`, and `SubmitInput` inject new input into a running agent; streaming cancels at safe points and write tools are never interrupted mid-flight. With `-tags eino`, the same semantics also map onto Eino `adk.TurnLoop`'s native `WithPreempt` (`agent.NewEinoTurnLoop`), and approvals/preemption cascade to sub-agents.
 
 ### Risk control & transactional sandbox
 
@@ -184,7 +184,7 @@ Pure-Go SQLite (modernc, WAL + FTS5), no CGO. The experience library has a `draf
 
 ### Multi-agent coordination
 
-`multiagent` provides dynamic Actors: `Coordinator` + SQLite-CAS `TaskBoard` + reactive `Mailbox` + `RoleSpec`, with git-worktree isolation for sub-agents. Eino `ChatModelAgent` / AgentTool delegation is also available (`agent.NewEinoChatModelAgent`).
+`multiagent` provides dynamic Actors: `Coordinator` + SQLite-CAS `TaskBoard` + reactive `Mailbox` + `RoleSpec`, with git-worktree isolation for sub-agents. With `-tags eino`, Eino `ChatModelAgent` / AgentTool delegation is also available (`agent.NewEinoChatModelAgent`).
 
 ### eval & replay
 
@@ -202,11 +202,11 @@ The model decomposes decision points, then asks one question at a time: 2–5 op
 
 | Package | Responsibility |
 | :--- | :--- |
-| `agent` | Runtime shell: run loop, preemption queue, budgets & circuit breakers, DurableRun, middleware, Eino bridge |
-| `agent/events` · `observability` · `policy` · `model` | Event bus, metrics & traces, L0–L3 audit, multi-model failover & cost accounting |
+| `agent` | Runtime shell: run loop, preemption queue, budgets & circuit breakers, DurableRun, middleware, optional Eino bridge (`-tags eino`) |
+| `events` · `observability` · `policy` · `model` | Event bus, metrics & traces, L0–L3 audit, multi-model failover & cost accounting |
 | `provider` | OpenAI / Anthropic / Gemini thin HTTP adapters (zero vendor SDKs; shared transport, per-vendor protocol sealed in one file each), unified streaming & error taxonomy |
-| `tool` | Tool contract & registry, bidirectional Eino `InvokableTool` adaptation |
-| `mcp` | MCP client: stdio + Streamable HTTP, discovery & calls via eino-ext |
+| `tool` | Tool contract & registry, bidirectional Eino `InvokableTool` adaptation (optional, `-tags eino`) |
+| `mcp` | MCP client: stdio + Streamable HTTP, discovery & calls |
 | `multiagent` | Actor coordination: Coordinator, TaskBoard, Mailbox, RoleSpec, worktree isolation |
 | `context` · `memory` | Stable-prefix compilation & compression, sessions & experience library, RAG, SKILL.md / AGENT.md |
 | `store` · `store/sqlite` · `store/mem` | Storage interfaces, pure-Go SQLite implementation, in-memory implementation |

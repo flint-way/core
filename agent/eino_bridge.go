@@ -1,3 +1,11 @@
+//go:build eino
+
+// 本文件是 eino 可选适配层（build tag `eino`，默认不编译）：
+// eino 类型只出现在本层导出签名中，core 主干（Tool 接口、Agent 循环、
+// provider、mcp）零 eino 渗透。默认构建不链接 eino 及其传递依赖
+// （sonic/gonja/jsonschema 等），wasm 与原生二进制均受益；需要
+// Eino 编排互操作时以 -tags eino 构建，签名与行为不变。
+
 package agent
 
 // Eino 桥接层：把 core 的特色运行时接到 Eino（CloudWeGo）通用层。

@@ -109,6 +109,13 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("sqlite: init schema: %w", err)
 	}
+	// P3 清理存量空表：eval_*/task_board 若存在且为空直接
+	// DROP（新库默认不建、首次写入懒建）；非空原样保留，
+	// 存量数据不迁移、不删除。
+	if err := dropEmptyLazyTables(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("sqlite: drop empty lazy tables: %w", err)
+	}
 
 	return &Store{db: db, opts: cfg}, nil
 }
@@ -195,4 +202,31 @@ func buildFTSQuery(raw string) string {
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// dropEmptyLazyTables 删除存在但为空的可选表（eval_results
+// 先于 eval_runs，无外键依赖顺序仅为可读性）。
+func dropEmptyLazyTables(db *sql.DB) error {
+	for _, table := range []string{"eval_results", "eval_runs", "task_board"} {
+		var n int
+		err := db.QueryRow(
+			`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table,
+		).Scan(&n)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			continue
+		}
+		var rows int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&rows); err != nil {
+			return err
+		}
+		if rows == 0 {
+			if _, err := db.Exec(`DROP TABLE ` + table); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

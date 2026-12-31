@@ -1,8 +1,8 @@
 package agent
 
 import (
-	"github.com/flint-way/core/agent/policy"
 	"github.com/flint-way/core/platform"
+	"github.com/flint-way/core/policy"
 	"path/filepath"
 )
 

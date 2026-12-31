@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/charmbracelet/log"
+	"log/slog"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -80,7 +80,7 @@ func (a *Agent) prepareRunContext(ctx context.Context, input string) {
 		a.Cost.ResetRun()
 	}
 	if err := a.TrimWithSummary(ctx); err != nil {
-		log.Warn("摘要修剪失败，回退普通修剪", "err", err)
+		slog.Warn("摘要修剪失败，回退普通修剪", "err", err)
 		a.trimMessage()
 	}
 	if a.EnableExperience && a.ExperienceStore != nil {
@@ -135,9 +135,9 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 		if a.Hooks != nil {
 			payload := fmt.Sprintf(`{"stop_reason":%q,"status":%q,"detail":%q}`, stopReason, status, detail)
 			if res, herr := a.Hooks.Run(context.Background(), HookStop, "stop", payload); herr != nil {
-				log.Warn("Stop Hook 执行失败", "err", herr)
+				slog.Warn("Stop Hook 执行失败", "err", herr)
 			} else if strings.TrimSpace(res.Output) != "" {
-				log.Info("Stop Hook 输出", "output", truncate(res.Output, 500))
+				slog.Info("Stop Hook 输出", "output", truncate(res.Output, 500))
 			}
 		}
 	}()
@@ -191,7 +191,7 @@ func (a *Agent) runLoopCore(ctx context.Context, input string, attachments []Att
 			if len(stack) > 1200 {
 				stack = stack[:1200]
 			}
-			log.Error("Agent 主循环捕获 panic，已拦截并交由模型诊断", "recover", r, "stack", stack)
+			slog.Error("Agent 主循环捕获 panic，已拦截并交由模型诊断", "recover", r, "stack", stack)
 			if runCtx.Err() != nil {
 				stopReason = "interrupted"
 				finalOut = ""
@@ -362,7 +362,7 @@ nextTurn:
 		if trigger, _ := a.compactionWaterlines(); a.estimateContextTokens() > trigger {
 			beforeMsgs := len(a.Messages)
 			if err := a.TrimWithSummary(runCtx); err != nil {
-				log.Warn("循环内摘要压缩失败，回退普通修剪", "err", err)
+				slog.Warn("循环内摘要压缩失败，回退普通修剪", "err", err)
 				a.trimMessage()
 			}
 			a.RecordTrace(TraceEvent{
@@ -497,7 +497,7 @@ nextTurn:
 				return "", a.wrapInterruptError(runCtx.Err())
 			}
 
-			log.Error("大模型请求失败", "step", i+1, "err", err)
+			slog.Error("大模型请求失败", "step", i+1, "err", err)
 			// 分类错误原样上抛（连接/超时/401/429/5xx/空响应/截断…），
 			// 上层据 Category 出人话错误卡，绝不吞成空白成功。
 			// 排队 followup 不在此自动续跑（模型刚失败，续跑大概率
@@ -615,7 +615,7 @@ nextTurn:
 		for idx, tc := range reply.ToolCalls {
 			toolNames[idx] = tc.Function.Name
 		}
-		log.Info("大模型决定调用工具", "step", i+1, "count", len(reply.ToolCalls))
+		slog.Info("大模型决定调用工具", "step", i+1, "count", len(reply.ToolCalls))
 		a.setRunPhase(RunPhaseTooling, i+1, maxSteps, toolNames)
 		toolCtx, finishToolStep := a.beginStep(runCtx)
 		toolResults := a.executeToolsWithRunCtx(runCtx, toolCtx, reply.ToolCalls)
@@ -653,7 +653,7 @@ nextTurn:
 			repeatCount = 1
 		}
 		if repeatCount >= 3 {
-			log.Warn("检测到连续重复工具调用，注入纠偏提示", "fingerprint", fp)
+			slog.Warn("检测到连续重复工具调用，注入纠偏提示", "fingerprint", fp)
 			a.RecordTrace(TraceEvent{Type: "doom_loop_triggered", Step: i + 1, Status: "repeat", Detail: fp})
 			a.Messages = append(a.Messages, Message{
 				Role:    "system",
@@ -670,7 +670,7 @@ nextTurn:
 				recentFPs = recentFPs[len(recentFPs)-4:]
 			}
 			if len(recentFPs) == 4 && recentFPs[0] == recentFPs[2] && recentFPs[1] == recentFPs[3] && recentFPs[0] != recentFPs[1] {
-				log.Warn("检测到 A-B-A-B 交替工具循环，注入纠偏提示", "fpA", recentFPs[0], "fpB", recentFPs[1])
+				slog.Warn("检测到 A-B-A-B 交替工具循环，注入纠偏提示", "fpA", recentFPs[0], "fpB", recentFPs[1])
 				a.RecordTrace(TraceEvent{Type: "doom_loop_triggered", Step: i + 1, Status: "alternating", Detail: recentFPs[0] + " <-> " + recentFPs[1]})
 				a.Messages = append(a.Messages, Message{
 					Role:    "system",
@@ -686,7 +686,7 @@ nextTurn:
 		if allErrThisRound {
 			consecutiveErrRounds++
 			if consecutiveErrRounds >= 3 {
-				log.Warn("检测到连续多轮工具全部失败，注入刹车提示", "rounds", consecutiveErrRounds)
+				slog.Warn("检测到连续多轮工具全部失败，注入刹车提示", "rounds", consecutiveErrRounds)
 				a.RecordTrace(TraceEvent{Type: "doom_loop_triggered", Step: i + 1, Status: "consecutive_errors"})
 				a.Messages = append(a.Messages, Message{
 					Role:    "system",
@@ -766,14 +766,14 @@ nextTurn:
 	if doomLoopExceeded {
 		stopReason = "doom_loop_wrapup"
 		wrapPrompt = "【死循环熔断软着陆】系统检测到连续多次重复调用或工具报错仍未收敛，已自动熔断工具循环。请不要再调用任何工具，直接基于目前已收集到的信息，向用户总结已完成内容、当前阻塞原因与后续建议。"
-		log.Warn("多次触发 Doom Loop 仍未收敛，触发无工具软着陆总结", "strikes", doomStrikes)
+		slog.Warn("多次触发 Doom Loop 仍未收敛，触发无工具软着陆总结", "strikes", doomStrikes)
 	} else if durationExceeded {
 		stopReason = "max_duration_wrapup"
 		wrapPrompt = "【运行超时软着陆】已达到单次运行最长时长预算，请不要再调用任何工具，直接基于目前已收集到的全部信息与结果，清晰总结已完成的工作、当前结论以及尚未完成的部分（如有）。"
-		log.Warn("达到运行总时长预算，触发无工具软着陆总结", "max_duration", a.MaxRunDuration)
+		slog.Warn("达到运行总时长预算，触发无工具软着陆总结", "max_duration", a.MaxRunDuration)
 	} else {
 		stopReason = "max_step_wrapup"
-		log.Warn("达到步数上限，触发无工具软着陆总结", "max_steps", maxSteps)
+		slog.Warn("达到步数上限，触发无工具软着陆总结", "max_steps", maxSteps)
 	}
 	wrapPromptIdx := len(a.Messages)
 	a.Messages = append(a.Messages, Message{
@@ -902,7 +902,7 @@ nextTurn:
 		// 软着陆总结本身失败（连接/限流/空响应/截断…）：保留分类
 		// 错误上抛，不要压成「超出循环次数上限」把真因吞掉。
 		// 排队 followup 由出口队列检查回吐并保留，不自动续跑。
-		log.Error("软着陆总结请求失败", "err", wrapErr)
+		slog.Error("软着陆总结请求失败", "err", wrapErr)
 		return full.String(), asModelError(wrapErr)
 	}
 	// 软着陆总结为空：排队项仍先续跑，没有才报步数/熔断错误。

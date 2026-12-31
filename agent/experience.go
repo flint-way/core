@@ -1,9 +1,9 @@
 package agent
 
 import (
+	"log/slog"
 	"strings"
 
-	"github.com/charmbracelet/log"
 	"github.com/flint-way/core/memory"
 )
 
@@ -74,7 +74,7 @@ func (a *Agent) autoRememberLesson(l AutoLesson) {
 		Lesson:   lesson,
 		Tags:     tags,
 	}); err != nil {
-		log.Debug("自动经验沉淀失败", "key", l.Key, "err", err)
+		slog.Debug("自动经验沉淀失败", "key", l.Key, "err", err)
 	} else {
 		a.emitEvent(EventLesson, map[string]interface{}{
 			"phase": "auto_remembered", "key": l.Key, "category": cat, "lesson": lesson,

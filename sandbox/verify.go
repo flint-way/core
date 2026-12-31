@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,8 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/log"
-	"github.com/flint-way/core/agent/observability"
+	"github.com/flint-way/core/observability"
 )
 
 // maxVerifyOutputBytes 验证命令输出回灌上下文/审计前的截断上限。
@@ -97,7 +97,7 @@ func LoadVerifyConfig(workDir string) *VerifyConfig {
 		}
 		var cfg VerifyConfig
 		if err := json.Unmarshal(data, &cfg); err != nil {
-			log.Warn("解析 verify.json 失败，已跳过", "path", p, "err", err)
+			slog.Warn("解析 verify.json 失败，已跳过", "path", p, "err", err)
 			continue
 		}
 		if strings.TrimSpace(cfg.Command) == "" {

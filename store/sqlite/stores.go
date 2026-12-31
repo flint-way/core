@@ -657,11 +657,30 @@ func (st *experienceStore) Delete(ctx context.Context, id string) error {
 	return tx.Commit()
 }
 
+// --- 懒建表守卫（P3）---
+// 写路径 ensure 建表；读/更新路径表不存在时按空/未找到
+// 返回，绝不因一次查询把空表建回来。
+
+func (s *Store) ensureLazyTable(ctx context.Context, ddl string) error {
+	_, err := s.db.ExecContext(ctx, ddl)
+	return err
+}
+
+func (s *Store) lazyTableExists(ctx context.Context, table string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n)
+	return n > 0, err
+}
+
 // --- TaskBoardStore ---
 
 type taskBoardStore struct{ s *Store }
 
 func (st *taskBoardStore) CreateTask(ctx context.Context, task *store.BoardTaskRecord) error {
+	if err := st.s.ensureLazyTable(ctx, taskBoardDDL); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	cAt := task.CreatedAt
 	if cAt.IsZero() {
@@ -685,6 +704,12 @@ func (st *taskBoardStore) CreateTask(ctx context.Context, task *store.BoardTaskR
 }
 
 func (st *taskBoardStore) GetTask(ctx context.Context, id string) (*store.BoardTaskRecord, error) {
+	if ok, err := st.s.lazyTableExists(ctx, "task_board"); err != nil || !ok {
+		if err != nil {
+			return nil, err
+		}
+		return nil, store.ErrNotFound
+	}
 	var t store.BoardTaskRecord
 	var status, depsJSON, cAt, uAt string
 	err := st.s.db.QueryRowContext(ctx,
@@ -704,6 +729,9 @@ func (st *taskBoardStore) GetTask(ctx context.Context, id string) (*store.BoardT
 }
 
 func (st *taskBoardStore) ListTasks(ctx context.Context, rootRunID string) ([]*store.BoardTaskRecord, error) {
+	if ok, err := st.s.lazyTableExists(ctx, "task_board"); err != nil || !ok {
+		return nil, err
+	}
 	rows, err := st.s.db.QueryContext(ctx,
 		`SELECT id, root_run_id, title, description, status, owner_agent_id, deps_json, artifact, version, created_at, updated_at
 		 FROM task_board WHERE root_run_id = ? ORDER BY created_at ASC`, rootRunID)
@@ -728,6 +756,12 @@ func (st *taskBoardStore) ListTasks(ctx context.Context, rootRunID string) ([]*s
 }
 
 func (st *taskBoardStore) ClaimTask(ctx context.Context, taskID, ownerAgentID string, expectedVersion int64) error {
+	if ok, err := st.s.lazyTableExists(ctx, "task_board"); err != nil || !ok {
+		if err != nil {
+			return err
+		}
+		return store.ErrNotFound
+	}
 	res, err := st.s.db.ExecContext(ctx,
 		`UPDATE task_board SET owner_agent_id = ?, status = ?, version = version + 1, updated_at = ?
 		 WHERE id = ? AND version = ? AND (status = ? OR owner_agent_id = ?)`,
@@ -749,6 +783,12 @@ func (st *taskBoardStore) ClaimTask(ctx context.Context, taskID, ownerAgentID st
 }
 
 func (st *taskBoardStore) UpdateStatus(ctx context.Context, taskID string, status store.BoardTaskStatus, artifact string) error {
+	if ok, err := st.s.lazyTableExists(ctx, "task_board"); err != nil || !ok {
+		if err != nil {
+			return err
+		}
+		return store.ErrNotFound
+	}
 	res, err := st.s.db.ExecContext(ctx,
 		`UPDATE task_board SET status = ?, artifact = CASE WHEN ? != '' THEN ? ELSE artifact END, version = version + 1, updated_at = ? WHERE id = ?`,
 		string(status), artifact, artifact, formatTime(time.Now().UTC()), taskID,
@@ -823,6 +863,9 @@ func (st *mailboxStore) Ack(ctx context.Context, messageID string) error {
 type evalStore struct{ s *Store }
 
 func (st *evalStore) SaveRun(ctx context.Context, run *store.EvalRunRecord) error {
+	if err := st.s.ensureLazyTable(ctx, evalDDL); err != nil {
+		return err
+	}
 	cAt := run.CreatedAt
 	if cAt.IsZero() {
 		cAt = time.Now().UTC()
@@ -835,6 +878,9 @@ func (st *evalStore) SaveRun(ctx context.Context, run *store.EvalRunRecord) erro
 }
 
 func (st *evalStore) SaveResult(ctx context.Context, res *store.EvalResultRecord) error {
+	if err := st.s.ensureLazyTable(ctx, evalDDL); err != nil {
+		return err
+	}
 	cAt := res.CreatedAt
 	if cAt.IsZero() {
 		cAt = time.Now().UTC()
@@ -852,6 +898,12 @@ func (st *evalStore) SaveResult(ctx context.Context, res *store.EvalResultRecord
 }
 
 func (st *evalStore) GetRun(ctx context.Context, id string) (*store.EvalRunRecord, error) {
+	if ok, err := st.s.lazyTableExists(ctx, "eval_runs"); err != nil || !ok {
+		if err != nil {
+			return nil, err
+		}
+		return nil, store.ErrNotFound
+	}
 	var r store.EvalRunRecord
 	var cAt string
 	err := st.s.db.QueryRowContext(ctx,
@@ -868,6 +920,9 @@ func (st *evalStore) GetRun(ctx context.Context, id string) (*store.EvalRunRecor
 }
 
 func (st *evalStore) ListRuns(ctx context.Context, suiteID string, limit int) ([]*store.EvalRunRecord, error) {
+	if ok, err := st.s.lazyTableExists(ctx, "eval_runs"); err != nil || !ok {
+		return nil, err
+	}
 	q := `SELECT id, suite_id, pass_rate, total_tokens, total_cost_usd, created_at FROM eval_runs WHERE 1=1`
 	var args []any
 	if suiteID != "" {
@@ -898,6 +953,9 @@ func (st *evalStore) ListRuns(ctx context.Context, suiteID string, limit int) ([
 }
 
 func (st *evalStore) ListResults(ctx context.Context, evalRunID string) ([]*store.EvalResultRecord, error) {
+	if ok, err := st.s.lazyTableExists(ctx, "eval_results"); err != nil || !ok {
+		return nil, err
+	}
 	rows, err := st.s.db.QueryContext(ctx,
 		`SELECT id, eval_run_id, case_id, passed, summary, details_json, tokens, cost_usd, replay_id, created_at
 		 FROM eval_results WHERE eval_run_id = ? ORDER BY created_at ASC`, evalRunID)

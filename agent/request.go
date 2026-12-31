@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/flint-way/core/tool"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"sort"
@@ -16,7 +17,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/log"
 	"github.com/flint-way/core/provider"
 )
 
@@ -645,7 +645,7 @@ func (a *Agent) sendMessageStreamCore(ctx context.Context, onChunk func(string),
 		// 每轮 cache_read/总输入 命中率可观测；真实 usage 反馈校准估算系数，
 		// 使水位触发判断随模型 tokenizer 差异自适应。
 		if usage.TotalInputTokens() > 0 {
-			log.Debug("prompt cache 命中率", "model", billedModel,
+			slog.Debug("prompt cache 命中率", "model", billedModel,
 				"cache_read", usage.CachedPromptTokens(),
 				"cache_creation", usage.CacheCreationInputTokens,
 				"total_input", usage.TotalInputTokens(),
@@ -739,7 +739,7 @@ func (a *Agent) sendMessageStreamCore(ctx context.Context, onChunk func(string),
 							ElapsedMs:   lastElapsed.Milliseconds(),
 							Reason:      reason,
 						})
-						log.Warn("LLM 请求失败，准备重试", "model", candidate, "attempt", attempt+1, "backoff", backoff, "err", lastErr)
+						slog.Warn("LLM 请求失败，准备重试", "model", candidate, "attempt", attempt+1, "backoff", backoff, "err", lastErr)
 						select {
 						case <-ctx.Done():
 							reqErr = ctx.Err()
@@ -756,7 +756,7 @@ func (a *Agent) sendMessageStreamCore(ctx context.Context, onChunk func(string),
 						return msg, nil
 					}
 					if !emitted && isMediaUnsupportedError(err) && a.hasImageAttachments() {
-						log.Warn("当前模型不支持图片输入，自动降级为纯文本附件说明重试", "model", candidate, "err", err)
+						slog.Warn("当前模型不支持图片输入，自动降级为纯文本附件说明重试", "model", candidate, "err", err)
 						msg2, u2, emitted2, err2 := a.sendMessageOnceForTarget(ctx, candidate, baseURL, apiKey, onChunk, true, disableTools)
 						usage = u2
 						if err2 == nil {
@@ -802,7 +802,7 @@ func (a *Agent) sendMessageStreamCore(ctx context.Context, onChunk func(string),
 				ElapsedMs:   lastElapsed.Milliseconds(),
 				Reason:      reason,
 			})
-			log.Warn("LLM 请求失败，准备重试", "attempt", attempt+1, "backoff", backoff, "err", lastErr)
+			slog.Warn("LLM 请求失败，准备重试", "attempt", attempt+1, "backoff", backoff, "err", lastErr)
 			select {
 			case <-ctx.Done():
 				reqErr = ctx.Err()
@@ -818,7 +818,7 @@ func (a *Agent) sendMessageStreamCore(ctx context.Context, onChunk func(string),
 			return msg, nil
 		}
 		if !emitted && isMediaUnsupportedError(err) && a.hasImageAttachments() {
-			log.Warn("当前模型不支持图片输入，自动降级为纯文本附件说明重试", "err", err)
+			slog.Warn("当前模型不支持图片输入，自动降级为纯文本附件说明重试", "err", err)
 			msg2, u2, emitted2, err2 := a.sendMessageOnce(ctx, onChunk, true, disableTools)
 			usage = u2
 			if err2 == nil {
@@ -938,7 +938,7 @@ func (a *Agent) sendMessageViaProvider(ctx context.Context, prov provider.Provid
 
 	// 前缀哈希可观测：变化即缓存前缀失效，计数进 metrics 并打日志定位易变注入。
 	if a.recordPrefixHash(sysBlocks, toolDefs) {
-		log.Info("prompt cache 稳定前缀已变化，缓存将重新建立",
+		slog.Info("prompt cache 稳定前缀已变化，缓存将重新建立",
 			"prefix_changes", a.Metrics.Snapshot().PrefixHashChanges)
 	}
 

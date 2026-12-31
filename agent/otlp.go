@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 
-	"github.com/flint-way/core/agent/observability"
+	"github.com/flint-way/core/observability"
 )
 
 type OTLPConfig = observability.OTLPConfig

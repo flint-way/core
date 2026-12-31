@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"github.com/flint-way/core/agent/observability"
+	"github.com/flint-way/core/observability"
 	"github.com/flint-way/core/platform"
 	"path/filepath"
 	"strings"

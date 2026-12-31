@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"github.com/flint-way/core/agent/model"
+	"github.com/flint-way/core/model"
 	"time"
 )
 

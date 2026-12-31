@@ -214,7 +214,7 @@ func (a *Agent) presenterApprovalRequested(call ToolCall, dec PolicyDecision) st
 			SizeBytes: int64(len(call.Function.Arguments)),
 		},
 		RiskTier:     presenter.RiskTier(dec.Tier),
-		Rememberable: dec.AllowSessionTrust && dec.Tier == RiskL1Elevated,
+		Rememberable: a.PermissionGate.rememberable(dec),
 		Status:       presenter.ApprovalPending,
 		RequestedAt:  time.Now(),
 	}

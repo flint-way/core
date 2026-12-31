@@ -3,10 +3,10 @@ package agent
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/log"
 	"github.com/flint-way/core/sandbox"
 )
 
@@ -226,7 +226,7 @@ func (a *Agent) CommitStagedVerified(ctx context.Context) (*CommitOutcome, error
 	a.RecordAudit("dryrun_commit", RiskL1Elevated, "rolled_back", "验证失败，已回滚本次提交的全部文件变更", vres.Output)
 	a.RecordTrace(TraceEvent{Type: "dryrun_rollback", Status: map[bool]string{true: "ok", false: "partial"}[len(errs) == 0],
 		Detail: fmt.Sprintf("restored=%d errors=%d verify=%s", len(restored), len(errs), vres.Err)})
-	log.Warn("预演提交验证失败，已回滚", "restored", len(restored), "errors", len(errs), "verify_err", vres.Err)
+	slog.Warn("预演提交验证失败，已回滚", "restored", len(restored), "errors", len(errs), "verify_err", vres.Err)
 	a.emitEvent(EventDryRun, DryRunEventData{Phase: "rollback", CommitCount: executed, Verify: &vcopy,
 		RolledBack: outcome.RolledBack, RollbackDetails: restored, RollbackErrors: errs})
 

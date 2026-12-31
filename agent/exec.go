@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/flint-way/core/agent/observability"
-	"github.com/flint-way/core/agent/policy"
+	"github.com/flint-way/core/observability"
+	"github.com/flint-way/core/policy"
 	"github.com/flint-way/core/tool"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,8 +16,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/charmbracelet/log"
 )
 
 const (
@@ -27,50 +26,6 @@ const (
 	// maxToolResultBytes 写入上下文的工具返回值最大字节数，避免单次输出撑爆窗口。
 	maxToolResultBytes = 16000
 )
-
-// defaultRiskyTools 默认需要人工确认的工具。
-var defaultRiskyTools = policy.DefaultRiskyTools()
-
-// risky 返回工具是否被标记为高风险（需要人工确认）。
-func (a *Agent) risky(name string) bool {
-	a.riskyMu.RLock()
-	defer a.riskyMu.RUnlock()
-	if a.riskyTools == nil {
-		return defaultRiskyTools[name]
-	}
-	return a.riskyTools[name]
-}
-
-// riskyToolsSnapshot 返回自定义高风险集合的副本（nil 表示用默认集合）。
-// 调用方（风控判定/子 agent 派生/策略回放）拿到独立 map，
-// 与并发 SetRiskyTools 互不干扰。
-func (a *Agent) riskyToolsSnapshot() map[string]bool {
-	a.riskyMu.RLock()
-	defer a.riskyMu.RUnlock()
-	if a.riskyTools == nil {
-		return nil
-	}
-	cp := make(map[string]bool, len(a.riskyTools))
-	for k, v := range a.riskyTools {
-		cp[k] = v
-	}
-	return cp
-}
-
-// SetRiskyTools 设置需要人工确认的工具集合（nil 恢复默认）。
-// 并发安全：新集合在锁外构造、锁内整体替换，读者永不见半成品 map。
-func (a *Agent) SetRiskyTools(names []string) {
-	var next map[string]bool
-	if names != nil {
-		next = make(map[string]bool, len(names))
-		for _, n := range names {
-			next[n] = true
-		}
-	}
-	a.riskyMu.Lock()
-	a.riskyTools = next
-	a.riskyMu.Unlock()
-}
 
 // executeTools 并发执行一轮 tool_calls，返回与调用顺序一致的 tool 结果消息。
 func (a *Agent) executeTools(ctx context.Context, calls []ToolCall) []Message {
@@ -154,7 +109,7 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 	// 1. 查表
 	t, err := a.registry.GetTool(name)
 	if err != nil {
-		log.Error("获取插件失败", "plugin", name, "err", err)
+		slog.Error("获取插件失败", "plugin", name, "err", err)
 		a.Metrics.RecordTool(name, 0, err)
 		a.RecordTrace(TraceEvent{Type: "tool_completed", Tool: name, Status: "not_found", Detail: err.Error()})
 		emit("error", err.Error())
@@ -181,7 +136,7 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 	// 2. 四级确定性风控门禁（L3 硬拦截 / ReadOnly 拦截 L1+L2 / L2 强制逐次审批 / L1 按模式与作用域白名单管控）
 	dec := a.EvaluateToolRisk(c)
 	if dec.Tier == RiskL3Forbidden {
-		log.Warn("风控硬拦截高危操作", "plugin", name, "tier", dec.Tier, "reason", dec.Reason)
+		slog.Warn("风控硬拦截高危操作", "plugin", name, "tier", dec.Tier, "reason", dec.Reason)
 		a.Metrics.RecordTool(name, 0, fmt.Errorf("%s", dec.Reason))
 		a.RecordAudit(name, dec.Tier, "forbidden", dec.Reason, args)
 		emit("denied", dec.Reason)
@@ -207,7 +162,7 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 
 	if dec.Tier == RiskL1Elevated || dec.Tier == RiskL2Critical {
 		if a.GetRunMode() == ModePlan {
-			log.Warn("规划模式拦截非只读工具", "plugin", name, "tier", dec.Tier)
+			slog.Warn("规划模式拦截非只读工具", "plugin", name, "tier", dec.Tier)
 			a.Metrics.RecordTool(name, 0, fmt.Errorf("规划模式拦截: %s", dec.Reason))
 			a.RecordAudit(name, dec.Tier, "denied", "规划模式拦截: "+dec.Reason, args)
 			emit("denied", "规划模式仅允许只读操作: "+dec.Reason)
@@ -219,7 +174,7 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 		}
 		mode := a.GetPermissionMode()
 		if mode == PermissionReadOnly {
-			log.Warn("只读模式拦截操作", "plugin", name, "tier", dec.Tier)
+			slog.Warn("只读模式拦截操作", "plugin", name, "tier", dec.Tier)
 			a.Metrics.RecordTool(name, 0, fmt.Errorf("只读模式拦截: %s", dec.Reason))
 			a.RecordAudit(name, dec.Tier, "denied", "只读模式拦截: "+dec.Reason, args)
 			emit("denied", "只读模式已拦截: "+dec.Reason)
@@ -230,26 +185,17 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 			}
 		}
 
-		// 串行化审批弹窗并重检白名单：在 fast 模式下，并发的多个 L1 工具只需首条弹框批准即可全部放行；
-		// 审批完成后立即解锁 confirmMu，不阻塞后续并发工具执行。
-		a.confirmMu.Lock()
-		mode = a.GetPermissionMode()
-		needConfirm := false
-		if dec.Tier == RiskL2Critical {
-			// L2 极高危操作：无论 Auto/Fast/Ask 模式、无论是否加入过白名单，都必须强制逐次人工确认
-			needConfirm = true
-		} else if mode != PermissionAuto {
-			if !(mode == PermissionFast && a.IsFastL1Granted()) &&
-				!a.isSessionAllowed(name) &&
-				(dec.ScopeKey == "" || !a.isSessionAllowed(dec.ScopeKey)) {
-				needConfirm = true
-			}
-		}
+		// 串行化审批弹窗并重检白名单（PermissionGate.needsConfirm，
+		// 与 presenter 审批语义对齐）：fast 模式下并发的多个 L1 工具
+		// 只需首条弹框批准即可全部放行；审批完成后立即解锁，
+		// 不阻塞后续并发工具执行。
+		unlockApproval := a.PermissionGate.lockApproval()
+		needConfirm, mode := a.PermissionGate.needsConfirm(dec, name)
 
 		if needConfirm {
 			ih, hasConfirm := a.canConfirmTool()
 			if !hasConfirm {
-				a.confirmMu.Unlock()
+				unlockApproval()
 				if dec.Tier == RiskL2Critical {
 					a.Metrics.RecordTool(name, 0, fmt.Errorf("未配置审批钩子，拒绝 L2 极高危操作"))
 					a.RecordAudit(name, dec.Tier, "denied", "无审批钩子默认拒绝 L2 操作", args)
@@ -272,7 +218,7 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 				if approved && mode == PermissionFast && dec.Tier == RiskL1Elevated {
 					a.GrantFastL1ForSession()
 				}
-				a.confirmMu.Unlock()
+				unlockApproval()
 
 				if ctx.Err() != nil {
 					a.RecordAudit(name, dec.Tier, "denied", "等待审批期间运行已中断", args)
@@ -285,7 +231,7 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 					}
 				}
 				if !approved {
-					log.Warn("工具调用被拒绝", "plugin", name, "tier", dec.Tier, "reason", reason)
+					slog.Warn("工具调用被拒绝", "plugin", name, "tier", dec.Tier, "reason", reason)
 					a.Metrics.RecordTool(name, 0, fmt.Errorf("工具调用被人工拒绝: %s", reason))
 					a.RecordAudit(name, dec.Tier, "denied", reason, args)
 					a.RecordTrace(TraceEvent{Type: "approval_resolved", Tool: name, Status: "denied", Detail: reason})
@@ -299,7 +245,7 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 				a.RecordTrace(TraceEvent{Type: "approval_resolved", Tool: name, Status: "approved"})
 			}
 		} else {
-			a.confirmMu.Unlock()
+			unlockApproval()
 		}
 		a.RecordAudit(name, dec.Tier, "allowed", dec.Reason, args)
 	}
@@ -366,7 +312,7 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
 			backoff := time.Duration(attempt) * 200 * time.Millisecond
-			log.Warn("只读工具瞬态失败，准备重试", "plugin", name, "attempt", attempt+1, "err", execErr)
+			slog.Warn("只读工具瞬态失败，准备重试", "plugin", name, "attempt", attempt+1, "err", execErr)
 			a.autoRememberLesson(AutoLesson{
 				Category: "pitfall",
 				Key:      "tool_transient:" + name,
@@ -430,7 +376,7 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 	}
 
 	if execErr != nil {
-		log.Error("插件执行失败", "plugin", name, "err", execErr)
+		slog.Error("插件执行失败", "plugin", name, "err", execErr)
 		a.RecordTrace(TraceEvent{Type: "tool_completed", Tool: name, DurationMs: elapsed.Milliseconds(), Status: "error", Detail: execErr.Error()})
 		emit("error", execErr.Error())
 		return Message{
@@ -440,7 +386,7 @@ func (a *Agent) executeOneCore(runCtx, ctx context.Context, _ int, c ToolCall) M
 		}
 	}
 
-	log.Debug("插件执行成功", "plugin", name, "elapsed", elapsed)
+	slog.Debug("插件执行成功", "plugin", name, "elapsed", elapsed)
 	a.RecordTrace(TraceEvent{Type: "tool_completed", Tool: name, DurationMs: elapsed.Milliseconds(), Status: "ok"})
 	if a.Hooks != nil {
 		if hRes, _ := a.Hooks.Run(ctx, HookPostToolUse, name, args); strings.TrimSpace(hRes.Output) != "" {
@@ -604,7 +550,7 @@ func safeExecuteTool(t tool.Tool, ctx context.Context, args string) (result stri
 			if len(stack) > 1000 {
 				stack = stack[:1000]
 			}
-			log.Error("工具执行触发 panic，已安全拦截", "tool", t.Definition().Name, "recover", r, "stack", stack)
+			slog.Error("工具执行触发 panic，已安全拦截", "tool", t.Definition().Name, "recover", r, "stack", stack)
 			err = fmt.Errorf("内部运行异常: %v", r)
 		}
 	}()

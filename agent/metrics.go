@@ -1,6 +1,6 @@
 package agent
 
-import "github.com/flint-way/core/agent/observability"
+import "github.com/flint-way/core/observability"
 
 type PromptTokensDetails = observability.PromptTokensDetails
 type Usage = observability.Usage

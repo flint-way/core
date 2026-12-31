@@ -13,11 +13,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"github.com/charmbracelet/log"
 	"github.com/flint-way/core/multiagent"
 	"github.com/flint-way/core/tool"
 )
@@ -176,7 +176,7 @@ func (s *SubAgentTool) Execute(ctx context.Context, argument string) (string, er
 		return string(b), nil
 	}
 
-	log.Info("多智能体派发", "agent", s.Name, "task", truncate(args.Task, 80))
+	slog.Info("多智能体派发", "agent", s.Name, "task", truncate(args.Task, 80))
 
 	subCtx, cancel := context.WithTimeout(ctx, subAgentTaskTimeout)
 	defer cancel()
@@ -189,19 +189,19 @@ func (s *SubAgentTool) Execute(ctx context.Context, argument string) (string, er
 		res, herr := s.parent.Hooks.Run(hookCtx, HookSubagentStop, s.Name, payload)
 		hookCancel()
 		if herr != nil {
-			log.Warn("SubagentStop Hook 执行失败", "agent", s.Name, "err", herr)
+			slog.Warn("SubagentStop Hook 执行失败", "agent", s.Name, "err", herr)
 		} else if strings.TrimSpace(res.Output) != "" {
-			log.Info("SubagentStop Hook 输出", "agent", s.Name, "output", truncate(res.Output, 500))
+			slog.Info("SubagentStop Hook 输出", "agent", s.Name, "output", truncate(res.Output, 500))
 		}
 	}
 	if err != nil {
 		if IsInterrupted(err) {
 			return "", err
 		}
-		log.Error("子 Agent 执行失败", "agent", s.Name, "err", err)
+		slog.Error("子 Agent 执行失败", "agent", s.Name, "err", err)
 		return "", fmt.Errorf("子智能体 %s 执行失败: %w", s.Name, err)
 	}
-	log.Info("子 Agent 完成", "agent", s.Name, "answer_len", len(answer))
+	slog.Info("子 Agent 完成", "agent", s.Name, "answer_len", len(answer))
 	return fmt.Sprintf("【%s 的回答】\n%s", s.Name, answer), nil
 }
 
@@ -370,6 +370,6 @@ func (a *Agent) EnableMultiAgent() error {
 			return fmt.Errorf("注册专家 %s 失败: %w", role.Name, err)
 		}
 	}
-	log.Info("多智能体模式已启用", "agents", "researcher/coder/reviewer/auditor")
+	slog.Info("多智能体模式已启用", "agents", "researcher/coder/reviewer/auditor")
 	return nil
 }

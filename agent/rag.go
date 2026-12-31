@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
-	"github.com/charmbracelet/log"
 	"github.com/flint-way/core/memory"
 	"github.com/flint-way/core/tool"
 )
@@ -73,7 +73,7 @@ func (a *Agent) RetrieveAndInject(ctx context.Context, query string) int {
 	}
 	chunks, scores, err := store.Search(ctx, query, ragTopK)
 	if err != nil {
-		log.Warn("RAG 检索失败，已跳过", "err", err)
+		slog.Warn("RAG 检索失败，已跳过", "err", err)
 		return 0
 	}
 	if len(chunks) == 0 {
@@ -87,9 +87,9 @@ func (a *Agent) RetrieveAndInject(ctx context.Context, query string) int {
 	}
 	ragMsg := Message{Role: "system", Message: b.String()}
 	a.Messages = upsertTailSystemMessage(a.Messages, ragInjectPrefix, &ragMsg)
-	log.Info("RAG 检索完成", "chunks", len(chunks))
+	slog.Info("RAG 检索完成", "chunks", len(chunks))
 	for i, c := range chunks {
-		log.Info("  RAG 命中", "rank", i+1, "source", c.Source, "score", scores[i])
+		slog.Info("  RAG 命中", "rank", i+1, "source", c.Source, "score", scores[i])
 	}
 	return len(chunks)
 }
