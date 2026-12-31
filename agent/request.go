@@ -631,7 +631,7 @@ func sanitizeMessages(in []Message) []Message {
 			if m.ToolCalls[i].ID == "" {
 				m.ToolCalls[i].ID = fmt.Sprintf("call_%d_%d", len(out), i)
 			}
-			if strings.TrimSpace(m.ToolCalls[i].Function.Arguments) == "" {
+			if strings.TrimSpace(m.ToolCalls[i].Function.Arguments) == "" || !json.Valid([]byte(m.ToolCalls[i].Function.Arguments)) {
 				m.ToolCalls[i].Function.Arguments = "{}"
 			}
 		}

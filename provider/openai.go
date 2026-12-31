@@ -263,6 +263,9 @@ func openAIMessage(m types.Message) map[string]any {
 			return item
 		}
 	}
+	if len(m.ToolCalls) > 0 && m.Message == "" {
+		return item
+	}
 	item["content"] = m.Message
 	return item
 }
