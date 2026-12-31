@@ -592,12 +592,19 @@ func isContextLengthError(err error) bool {
 func (a *Agent) forceCompactForRetry() {
 	a.MicroCompact(6)
 	if len(a.Messages) > 14 {
+		dropped := a.Messages[1 : len(a.Messages)-12]
 		keep := a.Messages[len(a.Messages)-12:]
-		// 避免以孤儿 tool 消息开头
 		for len(keep) > 0 && keep[0].Role == "tool" {
 			keep = keep[1:]
 		}
-		a.Messages = append([]Message{a.Messages[0]}, keep...)
+		var sb strings.Builder
+		sb.WriteString("【上下文压缩】更早对话已压缩，以下是被省略的用户请求要点，继续任务时以此为准：")
+		for _, m := range dropped {
+			if m.Role == "user" && strings.TrimSpace(m.Message) != "" {
+				sb.WriteString("\n- " + truncLong(m.Message, 200))
+			}
+		}
+		a.Messages = append([]Message{a.Messages[0], Message{Role: "system", Message: sb.String()}}, keep...)
 	}
 }
 
