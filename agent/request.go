@@ -425,11 +425,19 @@ func formatFriendlyStreamError(err error) string {
 func formatFriendlyAPIError(statusCode int, rawBody string) string {
 	extracted := extractAPIErrorDetail(rawBody)
 	switch statusCode {
-	case 400:
-		if extracted != "" {
-			return "请求参数或附件格式不被当前模型支持（" + extracted + "）"
+	case 400, 422:
+		low := strings.ToLower(extracted)
+		switch {
+		case strings.Contains(low, "context") || strings.Contains(low, "token") || strings.Contains(low, "too long") || strings.Contains(low, "maximum length"):
+			return "对话上下文超过当前模型上限（" + extracted + "），已尝试自动压缩；仍失败请新建对话或换大窗口模型"
+		case strings.Contains(low, "image") || strings.Contains(low, "vision") || strings.Contains(low, "multimodal") || strings.Contains(low, "media"):
+			return "当前模型不支持图片/附件输入（" + extracted + "），已尝试降级为纯文本；仍失败请移除图片或换多模态模型"
+		case strings.Contains(low, "tool") || strings.Contains(low, "function") || strings.Contains(low, "schema"):
+			return "当前模型不接受工具定义/参数格式（" + extracted + "），请换支持工具调用的模型"
+		case extracted != "":
+			return "请求被模型拒绝（400：" + extracted + "）"
 		}
-		return "请求参数或附件格式不被当前模型支持"
+		return "请求被模型拒绝（400，上游未给出具体原因）；常见为上下文过长、图片不被支持或工具格式不兼容，可新建对话或换模型重试"
 	case 401:
 		return "API 密钥无效或已过期，请检查 .env 中的 API_KEY"
 	case 402:
@@ -437,6 +445,13 @@ func formatFriendlyAPIError(statusCode int, rawBody string) string {
 	case 403:
 		return "无权访问该模型或地区受限"
 	case 404:
+		if extracted != "" {
+			low := strings.ToLower(extracted)
+			if strings.Contains(low, "image") || strings.Contains(low, "vision") || strings.Contains(low, "multimodal") {
+				return "当前模型不支持图片输入（" + extracted + "），已尝试降级为纯文本；仍失败请移除图片或换多模态模型"
+			}
+			return "模型或接口不存在（404：" + extracted + "）"
+		}
 		return "模型名称或接口地址（BASE_URL）不存在"
 	case 429:
 		if extracted != "" {
@@ -461,7 +476,9 @@ func extractAPIErrorDetail(rawBody string) string {
 	}
 	var outer struct {
 		Error *struct {
-			Message  string `json:"message"`
+			Message  string          `json:"message"`
+			Code     json.RawMessage `json:"code"`
+			Param    string          `json:"param"`
 			Metadata *struct {
 				Raw          string `json:"raw"`
 				ProviderName string `json:"provider_name"`
@@ -487,8 +504,26 @@ func extractAPIErrorDetail(rawBody string) string {
 					}
 				}
 			}
-			if strings.TrimSpace(outer.Error.Message) != "" && outer.Error.Message != "Provider returned error" {
-				return strings.TrimSpace(outer.Error.Message)
+			if outer.Error.Metadata != nil && strings.TrimSpace(outer.Error.Metadata.Raw) != "" {
+				raw := strings.TrimSpace(outer.Error.Metadata.Raw)
+				if len(raw) > 240 {
+					raw = raw[:240] + "..."
+				}
+				prov := strings.TrimSpace(outer.Error.Metadata.ProviderName)
+				if prov != "" {
+					return prov + ": " + raw
+				}
+				return raw
+			}
+			if strings.TrimSpace(outer.Error.Message) != "" {
+				msg := strings.TrimSpace(outer.Error.Message)
+				if outer.Error.Param != "" {
+					msg += " (param=" + outer.Error.Param + ")"
+				}
+				if len(outer.Error.Code) > 0 && string(outer.Error.Code) != "null" {
+					msg += " (code=" + string(outer.Error.Code) + ")"
+				}
+				return msg
 			}
 		}
 		if strings.TrimSpace(outer.Message) != "" {
@@ -496,7 +531,10 @@ func extractAPIErrorDetail(rawBody string) string {
 		}
 	}
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
-		return ""
+		if len(trimmed) > 240 {
+			return trimmed[:240] + "..."
+		}
+		return trimmed
 	}
 	if len(trimmed) > 160 {
 		trimmed = trimmed[:160] + "..."
@@ -514,11 +552,11 @@ func isMediaUnsupportedError(err error) bool {
 	case errors.As(err, &ae):
 		status, raw = ae.StatusCode, ae.RawMsg+" "+ae.Msg
 	}
-	if status != 400 {
+	if status != 400 && status != 404 && status != 422 {
 		return false
 	}
 	low := strings.ToLower(raw)
-	for _, kw := range []string{"unsupported media type", "does not support image", "image_url", "vision", "multimodal"} {
+	for _, kw := range []string{"image", "vision", "multimodal", "media type", "attachment"} {
 		if strings.Contains(low, kw) {
 			return true
 		}
@@ -526,10 +564,47 @@ func isMediaUnsupportedError(err error) bool {
 	return false
 }
 
+func isContextLengthError(err error) bool {
+	status, raw := 0, ""
+	var me *ModelError
+	var ae *apiError
+	switch {
+	case errors.As(err, &me):
+		status, raw = me.StatusCode, me.Detail+" "+me.Message
+	case errors.As(err, &ae):
+		status, raw = ae.StatusCode, ae.RawMsg+" "+ae.Msg
+	default:
+		raw = err.Error()
+	}
+	if status != 0 && status != 400 && status != 413 && status != 422 {
+		return false
+	}
+	low := strings.ToLower(raw)
+	for _, kw := range []string{"context_length", "context length", "maximum context", "too many tokens", "token limit", "prompt is too long", "input is too long", "exceeds the maximum"} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// forceCompactForRetry 上下文超限时强制压缩：折叠早期工具输出并只保留系统提示+最近消息。
+func (a *Agent) forceCompactForRetry() {
+	a.MicroCompact(6)
+	if len(a.Messages) > 14 {
+		keep := a.Messages[len(a.Messages)-12:]
+		// 避免以孤儿 tool 消息开头
+		for len(keep) > 0 && keep[0].Role == "tool" {
+			keep = keep[1:]
+		}
+		a.Messages = append([]Message{a.Messages[0]}, keep...)
+	}
+}
+
 func (a *Agent) hasImageAttachments() bool {
 	for _, m := range a.Messages {
 		for _, att := range m.Attachments {
-			if att.Base64 != "" && supportedImageMimes[resolveAttachmentMime(att)] {
+			if (att.Base64 != "" || att.URL != "" || att.Path != "") && supportedImageMimes[resolveAttachmentMime(att)] {
 				return true
 			}
 		}
@@ -767,6 +842,17 @@ func (a *Agent) sendMessageStreamCore(ctx context.Context, onChunk func(string),
 						msg = msg2
 						emitted = emitted2
 					}
+					if !emitted && isContextLengthError(err) {
+						slog.Warn("上下文超过模型上限，自动压缩后重试", "model", candidate, "err", err)
+						a.forceCompactForRetry()
+						msg2, u2, emitted2, err2 := a.sendMessageOnceForTarget(ctx, candidate, baseURL, apiKey, onChunk, true, disableTools)
+						usage = u2
+						if err2 == nil {
+							a.Router.RecordSuccess(candidate, time.Since(candStart))
+							return msg2, nil
+						}
+						err, msg, emitted = err2, msg2, emitted2
+					}
 					lastErr = err
 					lastElapsed = time.Since(attemptStart)
 					if emitted || !isFailoverEligible(err) {
@@ -827,6 +913,16 @@ func (a *Agent) sendMessageStreamCore(ctx context.Context, onChunk func(string),
 			err = err2
 			msg = msg2
 			emitted = emitted2
+		}
+		if !emitted && isContextLengthError(err) {
+			slog.Warn("上下文超过模型上限，自动压缩后重试", "err", err)
+			a.forceCompactForRetry()
+			msg2, u2, emitted2, err2 := a.sendMessageOnce(ctx, onChunk, true, disableTools)
+			usage = u2
+			if err2 == nil {
+				return msg2, nil
+			}
+			err, msg, emitted = err2, msg2, emitted2
 		}
 		lastErr = err
 		lastElapsed = time.Since(attemptStart)
