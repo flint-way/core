@@ -619,10 +619,24 @@ func sanitizeMessages(in []Message) []Message {
 			}
 		}
 	}
+	// tool 必须紧跟带对应 tool_calls 的 assistant，否则转成普通 user 文本
 	var out []Message
+	pending := map[string]bool{}
 	for _, m := range in {
-		if m.Role == "tool" && (m.ToolCallID == "" || !known[m.ToolCallID]) {
-			continue
+		if m.Role == "tool" {
+			if m.ToolCallID == "" || !known[m.ToolCallID] || !pending[m.ToolCallID] {
+				if strings.TrimSpace(m.Message) != "" {
+					out = append(out, Message{Role: "user", Message: "【工具结果】" + truncLong(m.Message, 2000)})
+				}
+				continue
+			}
+			delete(pending, m.ToolCallID)
+		} else if len(pending) > 0 {
+			// 上一轮 tool_calls 没等齐结果就来了新消息：补占位 tool 结果
+			for id := range pending {
+				out = append(out, Message{Role: "tool", ToolCallID: id, Message: "（无结果）"})
+			}
+			pending = map[string]bool{}
 		}
 		if strings.TrimSpace(m.Message) == "" && len(m.ToolCalls) == 0 && len(m.Attachments) == 0 {
 			continue
@@ -636,6 +650,12 @@ func sanitizeMessages(in []Message) []Message {
 			}
 		}
 		out = append(out, m)
+		for _, tc := range m.ToolCalls {
+			pending[tc.ID] = true
+		}
+	}
+	for id := range pending {
+		out = append(out, Message{Role: "tool", ToolCallID: id, Message: "（无结果）"})
 	}
 	return out
 }
