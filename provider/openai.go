@@ -177,8 +177,18 @@ func (p *OpenAIProvider) buildChatPayload(req *Request, stream bool) map[string]
 	if text := joinSystemBlocks(req.SystemBlocks); text != "" {
 		msgs = append(msgs, map[string]any{"role": "system", "content": text})
 	}
+	toolNames := map[string]string{}
 	for _, m := range req.Messages {
-		msgs = append(msgs, openAIMessage(m))
+		for _, tc := range m.ToolCalls {
+			toolNames[tc.ID] = tc.Function.Name
+		}
+	}
+	for _, m := range req.Messages {
+		item := openAIMessage(m)
+		if m.Role == "tool" && toolNames[m.ToolCallID] != "" {
+			item["name"] = toolNames[m.ToolCallID]
+		}
+		msgs = append(msgs, item)
 	}
 
 	payload := map[string]any{

@@ -660,6 +660,36 @@ func sanitizeMessages(in []Message) []Message {
 	return out
 }
 
+func isMessagesIllegalError(err error) bool {
+	s := err.Error()
+	return strings.Contains(s, "1214") || strings.Contains(s, "messages 参数非法") || strings.Contains(strings.ToLower(s), "messages parameter")
+}
+
+// flattenToolHistory 把 tool_calls/tool 历史压成普通文本，绕过严格供应商的 messages 校验。
+func (a *Agent) flattenToolHistory() {
+	var out []Message
+	for _, m := range a.Messages {
+		if m.Role == "tool" {
+			out = append(out, Message{Role: "user", Message: "【工具结果】" + truncLong(m.Message, 3000)})
+			continue
+		}
+		if len(m.ToolCalls) > 0 {
+			var names []string
+			for _, tc := range m.ToolCalls {
+				names = append(names, tc.Function.Name)
+			}
+			text := m.Message
+			if text == "" {
+				text = "（调用了工具：" + strings.Join(names, ", ") + "）"
+			}
+			out = append(out, Message{Role: "assistant", Message: text})
+			continue
+		}
+		out = append(out, m)
+	}
+	a.Messages = out
+}
+
 func (a *Agent) hasImageAttachments() bool {
 	for _, m := range a.Messages {
 		for _, att := range m.Attachments {
@@ -901,7 +931,28 @@ func (a *Agent) sendMessageStreamCore(ctx context.Context, onChunk func(string),
 						msg = msg2
 						emitted = emitted2
 					}
-					if !emitted && isContextLengthError(err) {
+					if !emitted && isMessagesIllegalError(err) {
+					slog.Warn("messages 参数被拒，压平工具历史后重试", "model", candidate, "err", err)
+					a.flattenToolHistory()
+					msg2, u2, emitted2, err2 := a.sendMessageOnceForTarget(ctx, candidate, baseURL, apiKey, onChunk, true, disableTools)
+					usage = u2
+					if err2 == nil {
+						a.Router.RecordSuccess(candidate, time.Since(candStart))
+						return msg2, nil
+					}
+					err, msg, emitted = err2, msg2, emitted2
+				}
+				if !emitted && isMessagesIllegalError(err) {
+			slog.Warn("messages 参数被拒，压平工具历史后重试", "err", err)
+			a.flattenToolHistory()
+			msg2, u2, emitted2, err2 := a.sendMessageOnce(ctx, onChunk, true, disableTools)
+			usage = u2
+			if err2 == nil {
+				return msg2, nil
+			}
+			err, msg, emitted = err2, msg2, emitted2
+		}
+		if !emitted && isContextLengthError(err) {
 						slog.Warn("上下文超过模型上限，自动压缩后重试", "model", candidate, "err", err)
 						a.forceCompactForRetry()
 						msg2, u2, emitted2, err2 := a.sendMessageOnceForTarget(ctx, candidate, baseURL, apiKey, onChunk, true, disableTools)
